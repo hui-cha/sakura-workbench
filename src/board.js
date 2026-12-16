@@ -364,14 +364,29 @@ function renderBoard() {
       } else {
         badge?.remove();
       }
-      while (title.nextSibling) title.nextSibling.remove();
-      card.append(node('small', meta), node('span', statusText, `phase ${agent.status}`));
+      let status = card.querySelector('.phase');
+      if (!status) {
+        status = node('span', '', 'phase');
+        card.append(status);
+      }
+      for (const item of card.querySelectorAll(':scope > small, :scope > .card-decoration')) item.remove();
+      status.className = `phase ${agent.status}`;
+      if (status.textContent !== statusText) status.textContent = statusText;
+      card.insertBefore(node('small', meta), status);
       if (agent.model) card.append(node('small', modelName(agent.model)));
       if (agent.tokens) card.append(node('small', tokenSummary(agent.tokens, compact)));
       const decoration = svg.cloneNode(true);
       decoration.setAttribute('class', 'card-decoration');
       decoration.firstChild.setAttribute('href', agent.parentId ? '#pixel-sparkle' : '#pixel-petals');
-      card.append(decoration);
+      const petals = card.querySelector('.card-petals');
+      card.insertBefore(decoration, petals);
+      if (agent.status === 'running' && !petals) {
+        const layer = node('span', '', 'card-petals');
+        layer.setAttribute('aria-hidden', 'true');
+        // Keep the layer attached so status and timer updates don't restart the fall.
+        for (let index = 0; index < 12; index++) layer.append(node('i'));
+        card.append(layer);
+      }
     });
   }
   const agent = byId.get(selected);
@@ -2215,6 +2230,7 @@ function renderInbox() {
   }
   pending.sort((a, b) => Number(b.kind === '权限') - Number(a.kind === '权限') || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
   const unread = inboxUpdates.filter(item => !inboxRead.has(item.id)).length;
+  $('open-inbox').classList.toggle('has-unread', unread > 0);
   const counts = [pending.length && `${pending.length} 待处理`, unread && `${unread} 未读`].filter(Boolean).join(' · ');
   if ($('inbox-count').textContent !== counts) $('inbox-count').textContent = counts;
   if (!$('inbox-dialog').open) return;
