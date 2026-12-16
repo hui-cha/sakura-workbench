@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>樱团工作台 · Sakura Workbench</title>
+<link rel="icon" type="image/svg+xml" href="/sakura-bunny.svg">
+<style>
+  :root { color-scheme:dark; font:14px/1.55 system-ui,sans-serif; --bg:#141326; --panel:#1b1930; --card:#24213e; --line:#454065; --text:#f3efff; --dim:#bcb4d4; --accent:#aeeed7; --warn:#ffd2a8; --lavender:#c9b8ff; --pink:#ffadd8; --shadow:#0e0d1c; --error-ink:#ffd5e8; --error-bg:#38233e; --error-line:#a7618d; }
+  * { box-sizing:border-box; }
+  body { display:flex; flex-direction:column; height:100dvh; margin:0; background:var(--bg); color:var(--text); accent-color:var(--lavender); }
+  header { display:flex; align-items:center; justify-content:space-between; gap:1rem; padding:12px 24px; border-bottom:1px solid var(--line); background:linear-gradient(105deg,#32234e,var(--panel) 80%); }
+  .brand { display:flex; align-items:center; gap:12px; }
+  .mascot { flex:none; width:40px; height:40px; background:#17152e; border:1px solid var(--line); box-shadow:3px 3px var(--shadow); }
+  #connection { text-align:right; }
+  .header-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:6px 12px; }
+  .header-actions > button { white-space:nowrap; }
+  #inbox-count:not(:empty) { margin-left:5px; padding:1px 6px; color:var(--pink); background:#3e244a; border-radius:3px; }
+  .stickers { margin-left:auto; width:128px; flex:none; color:var(--pink); }
+  .metrics { display:flex; flex-wrap:wrap; gap:8px 24px; padding:9px 24px; border-bottom:1px solid var(--line); color:var(--dim); font-variant-numeric:tabular-nums; }
+  .metrics strong { color:var(--text); }
+  h1,h2,h3,p { margin:0; } h1 { font:700 1.2rem/1.35 ui-monospace,monospace; color:var(--lavender); } h1 .muted { font:500 .85rem/1.45 system-ui,sans-serif; } h2 { font-size:1rem; } h3 { font-size:.9rem; }
+  small,.muted { color:var(--dim); }
+  input,textarea,select,button { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:7px 10px; }
+  textarea { width:100%; resize:vertical; }
+  button { cursor:pointer; } button:hover,button[aria-pressed=true] { border-color:var(--lavender); } button[aria-pressed=true] { background:#352b55; } button:disabled { opacity:.55; cursor:default; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .primary { background:var(--lavender); color:#241a38; font-weight:700; box-shadow:3px 3px var(--shadow); }
+  .board-layout { display:grid; grid-template-columns:clamp(120px,11vw,165px) clamp(225px,25vw,340px) minmax(0,1fr); flex:1; min-height:0; }
+  nav,main,aside { min-width:0; overflow:auto; padding:16px; }
+  nav,aside { background:var(--panel); } nav { border-right:1px solid var(--line); background-image:repeating-linear-gradient(135deg,#ffadd808 0 4px,transparent 4px 14px); } aside { border-left:1px solid var(--line); }
+  main { display:flex; flex-direction:column; min-height:0; overflow:hidden; padding:12px 0 0; background:linear-gradient(155deg,#231a39,var(--bg) 18rem); }
+  .session-controls { flex:none; padding-inline:12px; }
+  .session-scroll { flex:1; min-height:0; overflow:auto; padding:2px 12px 12px; }
+  aside { position:relative; isolation:isolate; display:flex; flex-direction:column; padding:16px clamp(16px,2.5vw,36px); }
+  .chat-pattern { position:absolute; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none; }
+  aside > :not(.chat-history) { flex-shrink:0; }
+  #requests { flex-shrink:1; max-height:32dvh; overflow:auto; }
+  .workspace-heading { display:flex; align-items:center; gap:6px; color:var(--lavender); }
+  .workspace-heading .pixel-icon { color:var(--pink); }
+  #workspaces { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; margin-top:10px; }
+  .workspace-card {
+    display:grid; grid-template-columns:12px minmax(0,1fr); align-items:start; gap:6px;
+    min-width:0; padding:6px 7px; text-align:left; background:#231e38; border-left:2px solid var(--line);
+  }
+  .workspace-card:hover { background:#302747; }
+  .workspace-card[aria-pressed=true] { background:#3d2a50; border-color:#886998; border-left-color:var(--pink); }
+  .workspace-folder {
+    width:12px; height:10px; margin-top:4px; background:var(--lavender);
+    clip-path:polygon(0 0,42% 0,42% 20%,100% 20%,100% 100%,0 100%);
+  }
+  .workspace-card[aria-pressed=true] .workspace-folder { background:var(--pink); }
+  .workspace-name,.workspace-path { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .workspace-name { font-size:.86rem; }
+  .workspace-path { font-size:.73rem; }
+  .workspace-badges { display:flex; flex-wrap:wrap; gap:3px; margin-top:4px; }
+  .workspace-badge { padding:0 4px; border-radius:3px; background:#183634; color:var(--accent); font-size:.71rem; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .workspace-badge.waiting { background:#453044; color:var(--warn); }
+  .toolbar,.actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
+  .toolbar { gap:6px; padding:8px; margin-bottom:14px; background:var(--panel); border:1px solid var(--line); border-radius:5px; }
+  .toolbar input[type=search] { width:100%; min-width:0; }
+  .toolbar label { display:flex; align-items:center; gap:6px; color:var(--dim); font-size:.85rem; }
+  #notice:not(:empty) { color:var(--dim); margin-bottom:12px; overflow-wrap:anywhere; }
+  .session-grid { display:grid; gap:8px; padding:0 3px 3px 0; }
+  .session-section + .session-section { margin-top:18px; }
+  .session-section { --section-accent:var(--pink); }
+  .child-session { --section-accent:var(--lavender); }
+  .session-row { position:relative; display:grid; grid-template-columns:20px minmax(0,1fr); align-items:start; gap:4px; margin-inline-start:calc(var(--depth) * 8px); }
+  .session-row > .card { grid-column:2; }
+  .session-row > .child-overflow { grid-column:2; justify-self:start; --action-ink:var(--lavender); --action-bg:#33264d; --action-border:#796397; --action-hover:#4b376a; }
+  .session-toggle { grid-column:1; padding:0; height:25px; margin-top:8px; color:var(--section-accent); }
+  .child-link { position:absolute; inset-inline-start:8px; inset-block-start:36px; width:16px; height:20px; border-inline-start:2px solid #5b4b77; border-block-end:2px solid #5b4b77; pointer-events:none; }
+  .child-link.working { border-color:#a589d1; }
+  .child-link.working::after { content:''; position:absolute; inset-inline-start:-3px; inset-block-start:0; width:4px; height:4px; background:var(--pink); box-shadow:0 0 5px var(--pink); animation:child-signal 1.6s steps(5,end) infinite; }
+  @keyframes child-signal { 0% { transform:translate(0,0); } 55% { transform:translate(0,17px); } 100% { transform:translate(15px,17px); } }
+  .working-children { flex:none; margin-inline-start:auto; padding:0 4px; border:1px solid #796397; border-radius:3px; background:#33254d; color:var(--pink); font-size:.72rem; animation:child-beacon 1.6s steps(2,end) infinite; }
+  @keyframes child-beacon { 50% { border-color:var(--pink); box-shadow:0 0 5px #ffadd866; } }
+  @media(prefers-reduced-motion:reduce) { .child-link.working::after,.working-children { animation:none; } }
+  .session-heading { display:flex; align-items:center; gap:7px; margin-bottom:9px; padding-bottom:5px; border-bottom:1px dashed var(--line); color:var(--section-accent); }
+  .pixel-icon { display:block; width:16px; height:16px; flex:none; }
+  .card { position:relative; display:block; width:100%; height:112px; padding:8px 9px 8px 12px; text-align:left; background:linear-gradient(125deg,#2e2548,var(--card) 75%); overflow:hidden; box-shadow:3px 3px var(--shadow); }
+  .card::before { content:''; position:absolute; inset:9px auto 9px 0; width:3px; background:var(--section-accent); opacity:.5; }
+  .card[aria-pressed=true] { background:linear-gradient(125deg,#443258,#31284f); border-color:var(--section-accent); }
+  .card[aria-pressed=true]::before { opacity:1; }
+  .card-title { display:flex; align-items:center; gap:6px; color:var(--text); }
+  .card-title strong { min-width:0; }
+  .card-title .pixel-icon { color:var(--section-accent); }
+  .card-decoration { position:absolute; right:7px; bottom:6px; width:18px; height:18px; color:var(--section-accent); opacity:.68; pointer-events:none; }
+  .card > small:last-of-type { padding-right:22px; }
+  .card[aria-pressed=true] .card-decoration { opacity:1; }
+  .card strong,.card small,.card .phase { display:block; }
+  .card strong,.card small,.card .phase { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .card .phase { width:fit-content; max-width:100%; color:var(--accent); margin:4px 0 2px; padding:0 5px; background:#18152b; border-radius:3px; font-size:.82rem; }
+  .phase::before { content:''; display:inline-block; width:6px; height:6px; margin:0 7px 2px 1px; background:currentColor; }
+  .card :is(.phase.waiting,.phase.cancelled) { color:var(--warn); } .card .phase.error { color:var(--pink); } .card :is(.phase.idle,.phase.unknown) { color:var(--dim); }
+  #detail-heading { overflow-wrap:anywhere; }
+  #detail-heading p { color:var(--dim); margin:4px 0 10px; }
+  .chat-history { position:relative; display:flex; flex-direction:column; flex:1 1 0; min-height:100px; margin:12px 0; }
+  #history { display:grid; align-content:start; gap:8px; flex:1 1 0; min-height:0; overflow:auto; overflow-anchor:none; }
+  #jump-to-latest { position:absolute; z-index:1; inset-inline-end:16px; inset-block-end:12px; --action-ink:#e5d8ff; --action-bg:#3b2c60; --action-border:#8169ac; --action-hover:#4d397b; box-shadow:3px 3px var(--shadow); }
+  #history-page { justify-self:center; }
+  .message,.request { background:var(--card); border:1px solid var(--line); border-radius:4px; padding:10px 12px; overflow-wrap:anywhere; }
+  .message { justify-self:start; max-width:min(95%,78ch); box-shadow:3px 3px var(--shadow); margin:0 3px 3px; }
+  .message-heading { display:flex; align-items:center; gap:6px; }
+  .remember-message { display:inline-grid; place-items:center; flex:none; width:24px; height:24px; padding:0; border-color:transparent; background:transparent; color:var(--dim); }
+  .remember-message svg { width:14px; height:14px; }
+  .remember-message:is(:hover,:focus-visible) { background:#42305d; color:var(--pink); }
+  .message.assistant { border-left:3px solid var(--lavender); }
+  .message p,.request p { white-space:pre-wrap; margin:4px 0; }
+  .markdown { margin-top:6px; }
+  .markdown > * { margin:0 0 .7em; }
+  .markdown > :last-child { margin-bottom:0; }
+  .markdown p { white-space:normal; }
+  .markdown ul,.markdown ol { padding-inline-start:1.55em; }
+  .markdown li + li { margin-top:.3em; }
+  .markdown a[href] { color:var(--accent); }
+  .markdown code { font: .9em ui-monospace,monospace; background:var(--bg); padding:.12em .3em; border-radius:3px; }
+  .markdown pre { max-width:100%; overflow:auto; padding:10px; background:var(--bg); border:1px solid var(--line); }
+  .markdown pre code { padding:0; }
+  .code-block { min-width:0; border:1px solid var(--line); border-radius:5px; background:var(--bg); }
+  .code-block-toolbar { display:flex; justify-content:flex-end; padding:4px 6px; background:#29213e; border-bottom:1px solid var(--line); }
+  .code-block .copy-code { --action-ink:#e5d8ff; --action-bg:#3b2c60; --action-border:#8169ac; --action-hover:#4d397b; min-height:26px; padding:2px 7px; font-size:.78rem; }
+  .code-block pre { margin:0; border:0; }
+  .markdown blockquote { padding-left:12px; border-left:3px solid var(--lavender); color:var(--dim); }
+  .markdown table { display:block; max-width:100%; overflow:auto; border-collapse:collapse; }
+  .markdown :is(td,th) { border:1px solid var(--line); padding:4px 8px; }
+  .message.user { justify-self:end; background:#39294b; border-right:3px solid var(--pink); }
+  .message.idle { background:var(--panel); color:var(--dim); box-shadow:none; }
+  .request { margin:8px 0; border-color:#755d3e; }
+  .request label { display:block; margin:5px 0; } .request label > :is(input:not([type=checkbox]),select) { display:block; width:100%; }
+  #compose { border-top:1px solid var(--line); padding-top:10px; background:var(--panel); }
+  #compose.shell-mode #draft { font-family:ui-monospace,monospace; border-color:#aa83c8; background:#231a36; }
+  #shell-toggle { --action-ink:#ddcaff; --action-bg:#33264d; --action-border:#796397; --action-hover:#4b376a; }
+  #shell-toggle[aria-pressed=true] { border-color:var(--pink); }
+  .message.shell { max-width:min(95%,90ch); border-left:3px solid var(--lavender); }
+  .shell-output { max-height:32dvh; overflow:auto; margin:6px 0 0; padding:8px; background:var(--bg); font: .86rem/1.45 ui-monospace,monospace; }
+  .feedback { color:var(--dim); overflow-wrap:anywhere; }
+  .feedback:not(:empty) { margin-top:6px; }
+  .error-message:not(:empty),.detail-error:not(:empty) {
+    color:var(--error-ink); background:var(--error-bg); border:1px solid var(--error-line);
+    border-inline-start-width:3px; border-radius:4px; padding:6px 9px;
+    font:500 .88rem/1.55 system-ui,sans-serif; overflow-wrap:anywhere; white-space:pre-wrap;
+  }
+  #skill-toggle { --action-ink:#efd9ff; --action-bg:#352748; --action-border:#74598d; --action-hover:#46335e; }
+  #skill-panel { display:grid; gap:6px; margin-bottom:6px; padding:8px; border:1px solid var(--line); border-radius:4px; background:var(--panel); }
+  #skill-panel[hidden],#skill-chips[hidden] { display:none; }
+  #skill-list { display:grid; gap:4px; max-height:min(180px,25dvh); overflow:auto; }
+  #skill-list button { text-align:left; overflow-wrap:anywhere; }
+  #skill-list small { display:block; }
+  .skill-chips { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0; }
+  .skill-chips > * { background:#36294d; border:1px solid #74598d; color:#efd9ff; border-radius:4px; padding:2px 7px; font-size:.8rem; overflow-wrap:anywhere; }
+  #queued-messages:not(:empty) { display:grid; gap:4px; max-height:20dvh; overflow:auto; margin-bottom:8px; }
+  .queued-message { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .queued-message small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .session-action {
+    display:inline-flex; align-items:center; justify-content:center; gap:6px; flex:none;
+    min-height:34px; padding:4px 9px; font-weight:600; white-space:nowrap;
+    color:var(--action-ink); background:var(--action-bg); border-color:var(--action-border);
+    box-shadow:inset 0 1px #ffffff20,0 2px var(--shadow);
+  }
+  .session-action[hidden] { display:none; }
+  .session-action:not(:disabled):hover { background:var(--action-hover); border-color:var(--action-ink); }
+  .session-action:not(:disabled):active { transform:translateY(1px); box-shadow:inset 0 1px #ffffff20; }
+  .session-action:focus-visible { outline:2px solid var(--action-ink); outline-offset:2px; }
+  .session-action .pixel-icon { width:15px; height:15px; }
+  .recall-button { --action-ink:#bceedd; --action-bg:#253b40; --action-border:#517a76; --action-hover:#304c50; }
+  .recall-icon { font:700 1.08rem/1 ui-monospace,monospace; }
+  #compact { --action-ink:#e5d8ff; --action-bg:#3b2c60; --action-border:#8169ac; --action-hover:#4d397b; }
+  #interrupt { --action-ink:#ffc5e1; --action-bg:#4a263f; --action-border:#a26589; --action-hover:#613252; }
+  #interrupt kbd { padding:0 4px; color:inherit; font-size:.72rem; background:#28162e; border:1px solid #a26589; border-bottom-width:2px; border-radius:3px; }
+  #context-panel { margin:6px 0; padding:8px 10px; background:#231d39; border:1px solid var(--line); border-radius:6px; }
+  #context-panel > .actions { justify-content:space-between; gap:6px 10px; }
+  #context-usage { display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap; color:var(--text); font-variant-numeric:tabular-nums; }
+  #context-usage .pixel-icon { width:16px; height:16px; color:var(--pink); }
+  #context-meter {
+    --segments:repeating-linear-gradient(90deg,transparent 0 calc(10% - 2px),#211933 calc(10% - 2px) 10%);
+    display:block; appearance:none; width:min(100%,360px); height:12px; margin-top:8px;
+    overflow:hidden; border:1px solid #8069a5; border-radius:4px; background:#34274e;
+  }
+  #context-meter[hidden] { display:none; }
+  #context-meter::-webkit-progress-bar { background:var(--segments),#34274e; }
+  #context-meter::-webkit-progress-value { background:var(--segments),linear-gradient(#f6c4ed,#b595ff); background-size:var(--meter-width,360px) 100%; }
+  #context-meter::-moz-progress-bar { background:var(--segments),linear-gradient(#f6c4ed,#b595ff); background-size:var(--meter-width,360px) 100%; }
+  #reply-notices { position:fixed; z-index:4; top:76px; right:16px; width:min(340px,calc(100vw - 32px)); display:grid; gap:8px; pointer-events:none; }
+  .reply-notice { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; padding:5px; background:var(--panel); border:1px solid var(--lavender); border-left:3px solid var(--pink); border-radius:4px; box-shadow:4px 4px var(--shadow); pointer-events:auto; }
+  .reply-notice button:first-child { text-align:left; border-color:transparent; background:transparent; overflow-wrap:anywhere; }
+  .reply-notice strong { display:block; color:var(--pink); }
+  #open-create { width:100%; margin-bottom:10px; }
+  .board-dialog { width:min(540px,calc(100vw - 28px)); max-height:calc(100dvh - 28px); padding:18px; color:var(--text); background:var(--panel); border:1px solid var(--lavender); border-left:3px solid var(--pink); border-radius:5px; box-shadow:5px 5px var(--shadow); }
+  .board-dialog::backdrop { background:#090717b8; }
+  #inbox-warning:empty { display:none; }
+  .inbox-section + .inbox-section { margin-top:16px; }
+  .inbox-list { display:grid; gap:6px; max-height:30dvh; overflow:auto; padding:4px; margin:4px -4px 0; }
+  .inbox-item { display:grid; gap:2px; text-align:left; min-width:0; overflow-wrap:anywhere; }
+  .inbox-item.unread { border-left:3px solid var(--pink); background:var(--card); }
+  .inbox-item strong { color:var(--lavender); }
+  .inbox-item[data-kind="failed"] strong { color:var(--error-ink); }
+  #collaboration-list { display:grid; gap:10px; max-height:62dvh; overflow:auto; padding:4px; }
+  .collaboration-card { display:grid; gap:8px; min-width:0; padding:10px; border:1px solid var(--line); border-radius:4px; background:var(--card); overflow-wrap:anywhere; }
+  .collaboration-stage { display:grid; gap:4px; border-top:1px dashed var(--line); padding-top:6px; white-space:pre-wrap; }
+  .collaboration-stage button { justify-self:start; }
+  #open-memory,#use-memory { --action-ink:#efd9ff; --action-bg:#352748; --action-border:#74598d; --action-hover:#46335e; }
+  #memory-dialog { width:min(640px,calc(100vw - 28px)); }
+  .memory-cover { padding:12px; border:1px solid #624c83; border-radius:5px; background:linear-gradient(120deg,#392851,#251e39 85%); }
+  .memory-cover .dialog-heading { margin-bottom:6px; }
+  .memory-cover h2 { display:flex; align-items:center; gap:8px; font-size:1.15rem; }
+  .memory-cover .pixel-icon { width:22px; height:22px; color:var(--pink); }
+  .memory-toolbar { justify-content:space-between; margin:12px 0 8px; }
+  #memory-list { display:grid; gap:9px; max-height:45dvh; overflow:auto; padding:3px 5px 5px 2px; scrollbar-color:#8268aa #211a35; }
+  .memory-card { --memory-ink:var(--pink); display:grid; gap:7px; padding:9px 11px; border:1px solid #514263; border-inline-start:3px solid var(--memory-ink); border-radius:4px; background:var(--card); box-shadow:2px 2px var(--shadow); min-width:0; }
+  .memory-card.workspace-memory { --memory-ink:var(--lavender); }
+  .memory-card:has(input:checked) { border-color:var(--memory-ink); background:#35284b; }
+  .memory-card-heading { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; min-width:0; }
+  .memory-scope { padding:1px 7px; color:var(--memory-ink); background:var(--bg); border:1px solid #655078; border-radius:4px; font-weight:700; }
+  .memory-path,.memory-card p,#memory-preview-list { overflow-wrap:anywhere; }
+  .memory-card p,#memory-preview-list li { white-space:pre-wrap; }
+  .memory-card .actions { gap:6px; }
+  .memory-card button,#clear-memory { font-size:.85rem; padding:3px 8px; }
+  .memory-card button:last-child:hover { color:var(--pink); }
+  .memory-card label { display:inline-flex; align-items:center; gap:6px; font-size:.9rem; cursor:pointer; }
+  .memory-card input { margin:0; }
+  .memory-empty { padding:18px 10px; text-align:center; border:1px dashed #624c83; border-radius:5px; background:#231d36; }
+  #memory-editor { display:grid; gap:8px; margin-top:10px; padding:12px; border:1px solid #624c83; border-radius:5px; background:#231d36; }
+  #memory-editor[hidden] { display:none; }
+  #memory-editor textarea { border-color:#74598d; }
+  #memory-editor label { overflow-wrap:anywhere; }
+  #memory-edit-hint:empty { display:none; }
+  #memory-preview { margin-top:8px; padding:6px 9px; border:1px solid #624c83; border-radius:4px; background:#28203d; }
+  #memory-preview summary { color:var(--lavender); cursor:pointer; }
+  #memory-preview-list { max-height:20dvh; overflow:auto; margin:6px 0; padding-inline-start:22px; }
+  #open-history,#history-search { width:100%; }
+  #loop-settings[hidden],#schedule-settings[hidden] { display:none; }
+  .loop-limits { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+  .loop-limits input { display:block; width:100%; }
+  #loop-runs,#schedule-runs { display:grid; gap:8px; max-height:52dvh; overflow:auto; margin-top:8px; }
+  #schedule-runs[hidden],#loop-panel[hidden],#schedule-panel[hidden] { display:none; }
+  .task-switch { margin-bottom:12px; }
+  .loop-run { display:grid; gap:6px; padding:9px; border:1px solid var(--line); overflow-wrap:anywhere; }
+  .loop-run ol { margin:4px 0; padding-inline-start:24px; }
+  #history-result-count { margin:8px 0; color:var(--dim); }
+  #history-results { display:grid; gap:5px; max-height:52dvh; overflow:auto; }
+  #history-results button { text-align:left; overflow-wrap:anywhere; }
+  #history-results small { display:block; }
+  #history-more { margin-top:8px; }
+  .dialog-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px; color:var(--lavender); }
+  .picker { display:grid; gap:8px; margin-bottom:12px; }
+  .picker-row { display:flex; gap:6px; }
+  .picker-row input { flex:1; min-width:0; }
+  #folder-list { display:grid; gap:4px; min-height:90px; max-height:22dvh; overflow:auto; }
+  #folder-list button { text-align:left; overflow-wrap:anywhere; }
+  #create-dialog select { width:100%; }
+  .choice-picker { display:grid; gap:6px; min-width:0; }
+  .choice-trigger { display:grid; grid-template-columns:16px minmax(0,1fr) auto; align-items:center; gap:8px; text-align:left; background:#33254d; border-color:#796397; overflow-wrap:anywhere; }
+  .choice-trigger .pixel-icon,.choice-chevron { color:var(--pink); }
+  .choice-trigger[aria-expanded=true] { border-color:var(--lavender); }
+  .choice-trigger[aria-expanded=true] .choice-chevron { transform:rotate(180deg); }
+  #model-choice-label { overflow-wrap:anywhere; font-weight:600; }
+  .choice-panel { padding:8px; border:1px solid #796397; border-radius:6px; background:#211a35; box-shadow:3px 3px var(--shadow); }
+  #model-search { width:100%; }
+  .choice-options { display:grid; gap:4px; max-height:min(240px,32dvh); overflow:auto; padding:4px; scrollbar-color:#8268aa #211a35; }
+  #model-options { margin-top:6px; }
+  .model-provider { color:var(--lavender); font-size:.76rem; padding:5px 6px 1px; overflow-wrap:anywhere; }
+  .choice-option { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px; min-height:34px; padding:5px 8px; text-align:left; background:#2a2240; overflow-wrap:anywhere; }
+  .choice-option[aria-pressed=true] { border-color:var(--pink); background:#422e55; }
+  .choice-option[aria-pressed=true]::after { content:'✓' / ''; color:var(--pink); }
+  .request-choice { margin:5px 0; }
+  .model-empty { padding:5px; }
+  #session-model-picker { margin-top:8px; }
+  #session-model-picker[hidden] { display:none; }
+  #session-model-label { min-width:0; overflow-wrap:anywhere; }
+  #session-model-search { width:100%; }
+  #session-model-options { margin-top:6px; }
+  #session-model-options { max-height:min(180px,24dvh); }
+  .model-depth:not([hidden]) { margin-top:8px; }
+  #session-model-apply { margin-top:8px; }
+  #session-model-feedback:empty { display:none; }
+  @media(max-width:760px) { body { height:auto; } header { padding-inline:12px; } .board-layout { display:block; } nav,aside { border:0; } #workspaces { grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr)); } main { max-height:max(42dvh,280px); } .chat-history,#history { flex:auto; } #history { min-height:100px; max-height:65dvh; } }
+  @media(max-width:760px) {
+    header { flex-wrap:wrap; gap:8px; }
+    .header-actions { flex-basis:100%; justify-content:flex-start; gap:6px; }
+  }
+  @media(max-width:520px) {
+    .stickers { display:none; }
+    .header-actions > button { flex:1 1 calc(50% - 3px); }
+    #connection { width:100%; }
+  }
+</style>
+<script src="/board.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img class="mascot" src="/sakura-bunny.svg" width="40" height="40" alt="">
+      <h1>OpenCode <span class="muted">/ Agent 工作台</span></h1>
+    </div>
+    <svg class="stickers" viewBox="0 0 64 22" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
+      <defs>
+        <g id="pixel-sakura">
+          <path fill="currentColor" d="M5 0h2v1h1V0h2v4h3v1h2v4h-1v2h-4v3H9v1H6v-1H5v-3H1V9H0V5h2V4h3z"/>
+          <path fill="#ffe0a8" d="M7 6h1v1h2v1H8v2H7V8H5V7h2z"/>
+        </g>
+        <path id="pixel-sparkle" fill="currentColor" d="M7 1h2v5h5v2H9v5H7V8H2V6h5zM12 10h1v2h2v1h-2v2h-1v-2h-2v-1h2z"/>
+        <path id="pixel-bookmark" fill="currentColor" fill-rule="evenodd" d="M3 2H13V14H11V12H9V10H7V12H5V14H3ZM5 4V10H6V8H10V10H11V4Z"/>
+        <path id="pixel-petals" fill="currentColor" d="M9 1h4v1h2v3h-2v2h-3v1H8V5h1zM2 9h3v1h2v2H5v2H2v-1H1v-2h1zM12 10h1v2h2v1h-2v2h-1v-2h-2v-1h2z"/>
+      </defs>
+      <path fill="#9776ae" d="M3 20h18v-2h9v-2h8v-2h8v-2h8v-3h7v2h-5v3h-8v2h-8v2h-8v2H21v2H3z"/>
+      <use href="#pixel-sakura" x="12" y="4"/>
+      <use href="#pixel-sakura" x="32" y="1" style="color:#dfbaff"/>
+      <path fill="#f7a1ce" d="M51 2h4v2h-1v2h-3zM43 17h4v2h-1v2h-3zM3 8h3v2H5v2H3z"/>
+      <path fill="var(--lavender)" d="M60 14h1v2h2v1h-2v2h-1v-2h-2v-1h2z"/>
+    </svg>
+    <div class="header-actions">
+      <button id="open-collaboration" type="button" aria-haspopup="dialog">✦ 协作任务</button>
+      <button id="open-loops" type="button" aria-haspopup="dialog">↻ 任务调度</button>
+      <button id="open-memory" class="session-action" type="button" aria-haspopup="dialog"><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-bookmark"/></svg>记忆本</button>
+      <button id="open-inbox" type="button" aria-haspopup="dialog">✦ 收件箱<span id="inbox-count" role="status"></span></button>
+      <small id="connection">正在连接…</small>
+    </div>
+  </header>
+  <div id="reply-notices" role="status" aria-live="polite" aria-label="新回复通知"></div>
+  <div id="metrics" class="metrics" aria-label="本机资源"></div>
+  <div class="board-layout">
+    <nav aria-label="工作区"><h2 class="workspace-heading"><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-sakura"/></svg>工作区</h2><div id="workspaces"></div></nav>
+    <main>
+      <div class="session-controls">
+        <button id="open-create" class="primary" type="button">＋ 新建会话</button>
+        <div class="toolbar">
+          <input id="search" type="search" placeholder="搜索最近会话…" aria-label="搜索最近会话">
+          <label><input id="active-only" type="checkbox"> 仅看运行中和待处理</label>
+          <button id="open-history" type="button">找回旧会话</button>
+        </div>
+      </div>
+      <div class="session-scroll">
+        <div id="notice" role="status"></div>
+        <section class="session-section">
+          <h2 class="session-heading"><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-sakura"/></svg><span id="session-count">会话</span></h2>
+          <div id="sessions" class="session-grid"></div>
+        </section>
+      </div>
+    </main>
+    <aside aria-label="会话详情">
+      <svg class="chat-pattern" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
+        <defs><pattern id="pixel-wallpaper" width="144" height="120" patternUnits="userSpaceOnUse">
+          <use href="#pixel-sakura" x="22" y="14" style="color:#eab0e8;opacity:.14"/>
+          <use href="#pixel-sakura" x="104" y="77" style="color:#d7a5ff;opacity:.12"/>
+          <path fill="#4b3659" d="M101 24h5v2h-1v2h-4zM52 85h4v2h-1v2h-3zM20 99h3v2h-3zM76 57h2v3h3v2h-3v3h-2v-3h-3v-2h3zM126 43h2v2h-2z"/>
+        </pattern></defs>
+        <rect width="100%" height="100%" fill="url(#pixel-wallpaper)"/>
+      </svg>
+      <div id="detail-heading"><h2>会话详情</h2><p>选择一张卡片，查看活动或回复。</p></div>
+      <p id="token-usage" class="muted"></p>
+      <div id="context-panel" hidden>
+        <div class="actions">
+          <small id="context-usage"><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-sakura"/></svg><span id="context-label">正在读取上下文…</span></small>
+          <button id="compact" class="session-action" type="button" title="让 OpenCode 摘要当前会话上下文"><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-sparkle"/></svg><span id="compact-label">Compact</span></button>
+        </div>
+        <progress id="context-meter" max="100" aria-label="上下文窗口使用比例" hidden></progress>
+        <p id="compact-feedback" class="feedback" role="status"></p>
+        <div id="session-model-picker" class="choice-picker" hidden>
+          <button id="session-model-trigger" class="choice-trigger" type="button" aria-expanded="false" aria-controls="session-model-panel" aria-labelledby="session-model-title session-model-label">
+            <span class="pixel-icon" aria-hidden="true">✦</span><span><strong id="session-model-title">切换模型</strong> · <span id="session-model-label"></span></span><span class="choice-chevron" aria-hidden="true">▾</span>
+          </button>
+          <div id="session-model-panel" class="choice-panel" hidden>
+            <input id="session-model-search" type="search" placeholder="搜索模型…" aria-label="搜索此工作区的模型" autocomplete="off">
+            <div id="session-model-options" class="choice-options"></div>
+            <div id="session-model-depth" class="model-depth" hidden></div>
+            <button id="session-model-apply" class="primary" type="button" disabled>应用模型设置</button>
+          </div>
+          <small id="session-model-feedback" role="status"></small>
+        </div>
+      </div>
+        <div id="requests" tabindex="-1"></div>
+      <div class="chat-history">
+        <div id="history" aria-label="聊天记录与活动" tabindex="0"></div>
+        <button id="jump-to-latest" class="session-action" type="button" aria-controls="history" hidden>↓ 回到最新</button>
+      </div>
+      <form id="compose" hidden>
+        <div id="queued-messages" aria-label="排队中的消息"></div>
+        <div id="skill-panel" hidden>
+          <input id="skill-search" type="search" placeholder="搜索当前工作区的 Skill…" aria-label="搜索 Skill" aria-controls="skill-list">
+          <div id="skill-list" aria-label="可用 Skill"></div>
+          <small id="skill-feedback" role="status"></small>
+        </div>
+        <div id="skill-chips" class="skill-chips" aria-label="随下一条消息发送的 Skill" hidden></div>
+        <textarea id="draft" rows="3" maxlength="16000" placeholder="发送到此 OpenCode 会话…" aria-label="回复内容" required></textarea>
+        <div class="actions">
+          <button id="send-message" class="primary">发送消息</button>
+          <button id="shell-toggle" class="session-action" type="button" aria-pressed="false" title="在空输入框按 ! 进入 Shell">&gt;_ Shell</button>
+          <button id="use-memory" class="session-action" type="button"><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-bookmark"/></svg>引用记忆</button>
+          <button id="skill-toggle" class="session-action" type="button" aria-controls="skill-panel" aria-expanded="false" aria-keyshortcuts="Control+K">Skill</button>
+          <button id="interrupt" class="session-action" type="button" aria-keyshortcuts="Escape" hidden><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M5 3h6v2h2v6h-2v2H5v-2H3V5h2z"/></svg>中断 <kbd aria-hidden="true">Esc</kbd></button>
+          <small id="compose-hint">Enter 发送 · Option+Enter 换行 · 空框按 ! 进入 Shell</small>
+        </div>
+        <details id="memory-preview" hidden><summary id="memory-preview-label"></summary><ul id="memory-preview-list"></ul><button id="clear-memory" type="button">取消本轮引用</button></details>
+        <p id="send-status" class="feedback" role="status"></p>
+      </form>
+    </aside>
+  </div>
+  <dialog id="collaboration-dialog" class="board-dialog" aria-labelledby="collaboration-heading">
+    <div class="dialog-heading"><h2 id="collaboration-heading">✦ 跨仓协作</h2><form method="dialog"><button>关闭</button></form></div>
+    <p class="feedback" id="collaboration-feedback" role="status"></p>
+    <button id="new-collaboration" class="primary" type="button">＋ 新建协作任务</button>
+    <div id="collaboration-list"></div>
+  </dialog>
+  <dialog id="inbox-dialog" class="board-dialog" aria-labelledby="inbox-heading">
+    <div class="dialog-heading"><h2 id="inbox-heading">✦ 等主人 · 收件箱</h2><form method="dialog"><button>关闭</button></form></div>
+    <p id="inbox-warning" class="feedback" role="status"></p>
+    <section class="inbox-section" aria-labelledby="inbox-pending-heading">
+      <h3 id="inbox-pending-heading">待主人处理</h3>
+      <div id="inbox-pending" class="inbox-list"></div>
+    </section>
+    <section class="inbox-section" aria-labelledby="inbox-updates-heading">
+      <div class="actions"><h3 id="inbox-updates-heading">最近更新</h3><button id="inbox-read-all" type="button" disabled>全部标为已读</button></div>
+      <div id="inbox-updates" class="inbox-list"></div>
+    </section>
+  </dialog>
+  <dialog id="memory-dialog" class="board-dialog" aria-labelledby="memory-heading">
+    <div class="memory-cover">
+      <div class="dialog-heading"><h2 id="memory-heading"><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-bookmark"/></svg>本地记忆本</h2><button id="close-memory" type="button">关闭</button></div>
+      <p id="memory-hint" class="muted"></p>
+    </div>
+    <div class="actions memory-toolbar"><button id="new-memory" type="button">＋ 新建记忆</button><button id="apply-memory" class="primary" type="button" hidden>确认引用</button></div>
+    <div id="memory-list"></div>
+    <form id="memory-editor" hidden>
+      <label for="memory-text">记忆正文</label>
+      <textarea id="memory-text" rows="4" maxlength="2048" required></textarea>
+      <small id="memory-edit-hint" role="status"></small>
+      <div class="actions">
+        <label><input type="radio" name="memory-scope" value="personal" checked> 个人</label>
+        <label><input id="memory-workspace" type="radio" name="memory-scope" value="workspace"> <span id="memory-workspace-label">工作区</span></label>
+      </div>
+      <div class="actions"><button class="primary" type="submit">保存记忆</button><button id="cancel-memory-edit" type="button">取消编辑</button></div>
+    </form>
+    <p id="memory-feedback" class="feedback" role="status"></p>
+  </dialog>
+  <dialog id="create-dialog" class="board-dialog" aria-labelledby="create-heading">
+    <div class="dialog-heading"><h2 id="create-heading">✦ 新建会话</h2><button id="close-create" type="button">关闭</button></div>
+    <div class="picker">
+      <label for="workspace-path">工作区目录</label>
+      <div class="picker-row"><input id="workspace-path" placeholder="~/projects 或绝对路径"><button id="go-path" type="button">跳转</button></div>
+      <div class="actions"><button id="path-up" type="button">上一级</button><button id="path-home" type="button">主目录</button></div>
+      <div id="folder-list" aria-label="子目录"></div>
+      <div class="picker-row"><input id="folder-name" placeholder="新文件夹名称" aria-label="新文件夹名称"><button id="make-folder" type="button">新建文件夹</button></div>
+    </div>
+    <div class="picker">
+      <div id="model-picker" class="choice-picker">
+        <span id="model-label">模型</span>
+        <button id="model-choice" class="choice-trigger" type="button" aria-expanded="false" aria-controls="model-panel" aria-labelledby="model-label model-choice-label">
+          <svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-sparkle"/></svg>
+          <span id="model-choice-label">使用工作区默认模型</span><span class="choice-chevron" aria-hidden="true">▾</span>
+        </button>
+        <div id="model-panel" class="choice-panel" hidden>
+          <input id="model-search" type="search" placeholder="搜索模型或提供商" aria-label="搜索模型或提供商">
+          <div id="model-options" class="choice-options" role="group" aria-label="可选模型"></div>
+        </div>
+      </div>
+      <div id="create-model-depth" class="model-depth" hidden></div>
+      <div class="actions"><button id="reload-models" type="button" disabled>重新加载模型</button><small id="model-feedback" role="status"></small></div>
+    </div>
+    <div id="loop-settings" class="picker" hidden>
+      <label for="loop-goal">总目标</label><textarea id="loop-goal" rows="2" maxlength="4000" placeholder="例如：整理这份报告缺少的数据"></textarea>
+      <label for="loop-completion">完成条件</label><textarea id="loop-completion" rows="2" maxlength="2000" placeholder="例如：每个缺漏都有数据或明确说明"></textarea>
+      <div class="loop-limits">
+        <label>轮间隔（秒）<input id="loop-interval" type="number" min="5" max="3600" value="10" required></label>
+        <label>最多轮数<input id="loop-rounds" type="number" min="1" max="20" value="5" required></label>
+        <label>最长（分钟）<input id="loop-minutes" type="number" min="1" max="120" value="15" required></label>
+      </div>
+    </div>
+    <p id="create-feedback" class="feedback" role="status"></p>
+    <div id="collaboration-settings" class="picker" hidden>
+      <small>上方选择仓库 1 的根目录；填写仓库 2 的根目录。主 Agent 先读两个仓库并提出计划，等你确认后才开始实施。</small>
+      <label for="collaboration-directory">仓库 2 · 根目录</label><input id="collaboration-directory" placeholder="/Users/… 或 ~/…" maxlength="4096">
+      <label for="collaboration-goal">总目标</label><textarea id="collaboration-goal" maxlength="6000" rows="3"></textarea>
+      <label for="collaboration-acceptance">验收条件</label><textarea id="collaboration-acceptance" maxlength="6000" rows="2"></textarea>
+      <small>默认让各仓库用自己的模型；手动选模型时，两个工作区都须支持该模型。</small>
+    </div>
+    <div id="schedule-settings" class="picker" hidden>
+      <label for="schedule-name">任务名称</label><input id="schedule-name" maxlength="80" required>
+      <label for="schedule-prompt">交给 Agent 的任务</label><textarea id="schedule-prompt" rows="3" maxlength="16000" required></textarea>
+      <div id="schedule-cadence"></div>
+      <label for="schedule-start">首次运行时间 <small id="schedule-zone"></small></label>
+      <input id="schedule-start" type="datetime-local" required>
+    </div>
+    <div class="actions"><button id="make-session" class="primary" type="button" disabled>在此目录创建会话</button></div>
+  </dialog>
+  <dialog id="loop-dialog" class="board-dialog" aria-labelledby="loop-heading">
+    <div class="dialog-heading"><h2 id="loop-heading">✦ 任务调度</h2><form method="dialog"><button>关闭</button></form></div>
+    <div class="actions task-switch" role="group" aria-label="任务类型">
+      <button id="show-loops" type="button" aria-pressed="true" aria-controls="loop-panel">Loop 任务</button>
+      <button id="show-schedules" type="button" aria-pressed="false" aria-controls="schedule-panel">定时任务</button>
+    </div>
+    <section id="loop-panel" aria-label="Loop 任务">
+      <div class="actions"><button id="new-loop" class="primary" type="button">＋ 新建 Loop</button><small>关闭浏览器后仍运行；重启工作台后不续跑。</small></div>
+      <p id="loop-feedback" class="feedback" role="status"></p>
+      <div id="loop-runs" aria-label="Loop 运行记录"></div>
+    </section>
+    <section id="schedule-panel" aria-label="定时任务" hidden>
+      <div class="actions"><button id="new-schedule" class="primary" type="button">＋ 新建定时任务</button></div>
+      <small>工作台运行时按时触发，每次新开会话。列表也显示 OpenCode 原生定时任务。</small>
+      <p id="schedule-feedback" class="feedback" role="status"></p>
+      <div id="schedule-runs" aria-label="定时任务列表"></div>
+    </section>
+  </dialog>
+  <dialog id="history-dialog" class="board-dialog" aria-labelledby="history-heading">
+    <div class="dialog-heading">
+      <h2 id="history-heading">✦ 找回旧会话</h2>
+      <form method="dialog"><button>关闭</button></form>
+    </div>
+    <input id="history-search" type="search" placeholder="搜索会话标题、Agent 或工作区…" aria-label="搜索旧会话" autofocus>
+    <p id="history-result-count" role="status"></p>
+    <div id="history-results" aria-label="旧会话搜索结果"></div>
+    <button id="history-more" type="button" hidden>显示更多</button>
+  </dialog>
+</body>
+</html>
