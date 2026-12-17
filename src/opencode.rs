@@ -259,6 +259,39 @@ impl Client {
             .map(|_| ())
     }
 
+    pub(crate) async fn patch(&self, path: &str, body: Value) -> Result<(), String> {
+        self.request("patch", path, Some(body.to_string()))
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn side_answer(&self, id: &str, prompt: String) -> Result<String, String> {
+        // Keep long-running generations from consuming the slots used by polling and replies.
+        static GENERATIONS: Semaphore = Semaphore::const_new(2);
+        let _permit = GENERATIONS
+            .try_acquire()
+            .map_err(|_| "正在处理其他随口问，请稍后再试。")?;
+        let body = json!({"prompt": prompt}).to_string();
+        let output = Self::run_request(
+            "post",
+            &format!("/api/session/{id}/generate"),
+            Some(body),
+            Duration::from_secs(120),
+        )
+        .await
+        .map_err(|(_, message)| message)?;
+        #[derive(Deserialize)]
+        struct Answer {
+            text: String,
+        }
+        let answer: Data<Answer> =
+            serde_json::from_slice(&output).map_err(|_| "无法解析随口问的回答")?;
+        if answer.data.text.trim().is_empty() {
+            return Err("模型没有返回文字回答，请重试。".into());
+        }
+        Ok(answer.data.text)
+    }
+
     pub(crate) async fn skills(&self, id: &str) -> Result<Vec<Skill>, String> {
         let session: Data<Session> = self.get(&format!("/api/session/{id}")).await?;
         let path = format!(
@@ -266,6 +299,32 @@ impl Client {
             encode(&session.data.location.directory)
         );
         Ok(self.get::<Data<Vec<Skill>>>(&path).await?.data)
+    }
+
+    pub(crate) async fn supports_images(&self, id: &str) -> Result<bool, String> {
+        let session: Data<Session> = self.get(&format!("/api/session/{id}")).await?;
+        let location = format!(
+            "?location%5Bdirectory%5D={}",
+            encode(&session.data.location.directory)
+        );
+        let chosen = match session.data.model {
+            Some(model) => {
+                let catalog: Data<Vec<Value>> = self.get(&format!("/api/model{location}")).await?;
+                catalog.data.into_iter().find(|entry| {
+                    entry["id"] == model.id && entry["providerID"] == model.provider_id
+                })
+            }
+            None => Some(
+                self.get::<Data<Value>>(&format!("/api/model/default{location}"))
+                    .await?
+                    .data,
+            ),
+        };
+        Ok(chosen.is_some_and(|model| {
+            model["capabilities"]["input"]
+                .as_array()
+                .is_some_and(|inputs| inputs.iter().any(|input| input == "image"))
+        }))
     }
 
     async fn request(
@@ -285,18 +344,27 @@ impl Client {
         path: &str,
         body: Option<String>,
     ) -> Result<Vec<u8>, (Option<String>, String)> {
-        let failure = |message: String| (None, message);
         let _permit = self
             .0
             .acquire()
             .await
-            .map_err(|error| failure(error.to_string()))?;
+            .map_err(|error| (None, error.to_string()))?;
+        Self::run_request(method, path, body, Duration::from_secs(5)).await
+    }
+
+    async fn run_request(
+        method: &str,
+        path: &str,
+        body: Option<String>,
+        deadline: Duration,
+    ) -> Result<Vec<u8>, (Option<String>, String)> {
+        let failure = |message: String| (None, message);
         let mut command = Command::new("opencode");
         command.args(["api", method, path]).kill_on_drop(true);
         if let Some(body) = body {
             command.args(["--data", &body]);
         }
-        let output = timeout(Duration::from_secs(5), command.output())
+        let output = timeout(deadline, command.output())
             .await
             .map_err(|_| failure("OpenCode API 请求超时".into()))?
             .map_err(|error| failure(format!("无法运行 opencode：{error}")))?;
@@ -329,14 +397,18 @@ impl Client {
         Ok(output.stdout)
     }
 
-    pub(crate) async fn recall(&self, session: &str, message: &str) -> Result<bool, String> {
+    pub(crate) async fn recall(
+        &self,
+        session: &str,
+        message: &str,
+    ) -> Result<Option<Value>, String> {
         let prefix = format!("/api/session/{session}");
         let inbox: Data<Vec<Value>> = self.get(&format!("{prefix}/inbox")).await?;
-        if !inbox.data.iter().any(|item| {
+        let Some(item) = inbox.data.iter().find(|item| {
             item["id"] == message && item["type"] == "user" && item["delivery"] == "queue"
-        }) {
-            return Ok(false);
-        }
+        }) else {
+            return Ok(None);
+        };
         self.request("delete", &format!("{prefix}/inbox/{message}"), None)
             .await?;
         // Cancel is a no-op if delivery wins the race. Check the delivered message before
@@ -345,8 +417,16 @@ impl Client {
             .request_tagged("get", &format!("{prefix}/message/{message}"), None)
             .await
         {
-            Ok(_) => Ok(false),
-            Err((tag, _)) if tag.as_deref() == Some("MessageNotFoundError") => Ok(true),
+            Ok(_) => Ok(None),
+            Err((tag, _)) if tag.as_deref() == Some("MessageNotFoundError") => {
+                let payload = &item["payload"];
+                let images: Vec<_> = payload["files"].as_array().into_iter().flatten().filter_map(|file| {
+                    let mime = file["mime"].as_str()?;
+                    if !matches!(mime,"image/png" | "image/jpeg" | "image/webp" | "image/gif") { return None; }
+                    Some(json!({"name":file["name"].as_str().unwrap_or("图片"), "uri":format!("data:{mime};base64,{}", file["data"].as_str()?)}))
+                }).collect();
+                Ok(Some(json!({"images":images})))
+            }
             Err((_, message)) => Err(message),
         }
     }
@@ -360,6 +440,47 @@ impl Client {
             )
             .await?;
         serde_json::from_slice(&output).map_err(|error| format!("无法解析中断结果：{error}"))
+    }
+
+    pub(crate) async fn resume_queue(&self, id: &str, head: &str) -> Result<bool, String> {
+        let prefix = format!("/api/session/{id}/inbox");
+        let inbox: Data<Vec<Value>> = self.get(&prefix).await?;
+        let first = inbox
+            .data
+            .iter()
+            .find(|item| item["type"] == "user" && item["delivery"] == "queue");
+        if !first.is_some_and(|item| item["id"] == head) {
+            return Ok(false);
+        }
+        // Steering the oldest pending message wakes execution. OpenCode then drains the
+        // remaining queued messages in order, with their original payloads intact.
+        self.steer_inbox_item(&prefix, head).await
+    }
+
+    pub(crate) async fn prioritize_message(&self, id: &str, message: &str) -> Result<bool, String> {
+        let prefix = format!("/api/session/{id}/inbox");
+        let inbox: Data<Vec<Value>> = self.get(&prefix).await?;
+        if !inbox.data.iter().any(|item| {
+            item["id"] == message && item["type"] == "user" && item["delivery"] == "queue"
+        }) {
+            return Ok(false);
+        }
+        self.steer_inbox_item(&prefix, message).await
+    }
+
+    async fn steer_inbox_item(&self, prefix: &str, message: &str) -> Result<bool, String> {
+        match self
+            .request_tagged(
+                "patch",
+                &format!("{prefix}/{message}"),
+                Some(json!({"delivery":"steer"}).to_string()),
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err((tag, _)) if tag.as_deref() == Some("ConflictError") => Ok(false),
+            Err((_, message)) => Err(message),
+        }
     }
 
     pub(crate) async fn detail(&self, id: &str) -> Result<Value, String> {
@@ -408,7 +529,8 @@ impl Client {
                 let text = payload["metadata"]["boardOriginalText"]
                     .as_str()
                     .or_else(|| payload["text"].as_str())?;
-                Some(json!({"id":item["id"].as_str()?, "text":text, "skills":skill_ids(payload)}))
+                 Some(json!({"id":item["id"].as_str()?, "text":text, "skills":skill_ids(payload),
+                     "images":image_names(payload), "memories":payload["metadata"]["boardMemories"]}))
             })
             .collect();
         let mut detail = messages.display();
@@ -751,6 +873,23 @@ fn skill_ids(message: &Value) -> Vec<&str> {
         .collect()
 }
 
+fn image_names(message: &Value) -> Vec<&str> {
+    message["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| {
+            let image = file["mime"]
+                .as_str()
+                .is_some_and(|mime| mime.starts_with("image/"))
+                || file["uri"]
+                    .as_str()
+                    .is_some_and(|uri| uri.starts_with("data:image/"));
+            image.then(|| file["name"].as_str().unwrap_or("图片"))
+        })
+        .collect()
+}
+
 fn display_message(message: &Value) -> Option<Value> {
     let kind = message["type"].as_str()?;
     let mut parts = Vec::new();
@@ -759,6 +898,11 @@ fn display_message(message: &Value) -> Option<Value> {
             parts.push(json!({"type": "text", "text": message["metadata"]["boardOriginalText"].as_str().or_else(|| message["text"].as_str())}));
             let skills = skill_ids(message);
             if !skills.is_empty() { parts.push(json!({"type":"skills", "ids":skills})); }
+            let images = image_names(message);
+            if !images.is_empty() { parts.push(json!({"type":"images", "names":images})); }
+            if let Some(entries) = message["metadata"]["boardMemories"].as_array() {
+                parts.push(json!({"type":"memories", "entries":entries}));
+            }
         }
         "shell" => parts.push(json!({
             "type":"shell", "command":message["command"], "status":message["status"],
@@ -796,7 +940,7 @@ fn failed_turn_history_displays_structured_reason() {
     );
 }
 
-fn render_markdown(text: &str) -> String {
+pub(crate) fn render_markdown(text: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser, html};
 
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;

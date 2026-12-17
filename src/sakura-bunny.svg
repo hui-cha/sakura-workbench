@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" shape-rendering="crispEdges">
-  <title>樱花兔</title>
-  <path fill="#211a39" d="M3 0h18v2h2v2h1v16h-1v2h-2v2H3v-2H1v-2H0V4h1V2h2z"/>
-  <path fill="#dfd0ff" d="M5 3h4v1h1v7h3V4h1V3h4v1h1v9h1v2h1v4h-1v2h-2v1H6v-1H4v-2H3v-4h1v-2h1z"/>
-  <path fill="#efa8cf" d="M7 5h1v6H7zm8 0h2v5h-2zM5 17h3v2H5zm11 0h3v2h-3z"/>
-  <path fill="#3b2b55" d="M7 14h2v2H7zm8 0h2v2h-2zm-4 3h2v1h-2z"/>
-  <path fill="#ffadd8" d="M18 3h3v2h2v3h-2v2h-3V8h-2V5h2z"/>
-  <path fill="#ffe0a8" d="M19 6h1v1h-1z"/>
-</svg>

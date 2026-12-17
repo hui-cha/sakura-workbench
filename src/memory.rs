@@ -181,36 +181,63 @@ impl Notebook {
     }
 }
 
-pub(crate) async fn list(State(state): State<App>) -> Result<Json<Vec<Entry>>, ApiError> {
-    let notebook = &state.memory;
-    let _lock = notebook.writes.lock().await;
-    let mut files = match fs::read_dir(&notebook.root).await {
-        Ok(files) => files,
-        Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(Json(Vec::new())),
-        Err(cause) => return Err(storage_error(cause)),
-    };
-    let mut entries = Vec::new();
-    while let Some(file) = files.next_entry().await.map_err(storage_error)? {
-        let path = file.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
-            continue;
+impl Notebook {
+    pub(crate) async fn workspace_context(
+        &self,
+        directories: &[String],
+    ) -> Result<Vec<Value>, ApiError> {
+        if directories.is_empty() {
+            return Ok(Vec::new());
         }
-        let Some(id) = path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .filter(|id| validate_id(id, "mem_").is_ok())
-        else {
-            continue;
-        };
-        if let Some(entry) = notebook.read(id).await.map_err(storage_error)? {
-            entries.push(entry);
-        }
+        Ok(self
+            .entries()
+            .await?
+            .into_iter()
+            .filter_map(|entry| {
+                let workspace = entry.header.workspace?;
+                directories
+                    .contains(&workspace)
+                    .then(|| serde_json::json!({"directory":workspace,"text":entry.text}))
+            })
+            .take(12)
+            .collect())
     }
-    entries.sort_by(|a, b| {
-        (b.header.updated_at.as_str(), &b.header.id)
-            .cmp(&(a.header.updated_at.as_str(), &a.header.id))
-    });
-    Ok(Json(entries))
+
+    async fn entries(&self) -> Result<Vec<Entry>, ApiError> {
+        let notebook = self;
+        let _lock = notebook.writes.lock().await;
+        let mut files = match fs::read_dir(&notebook.root).await {
+            Ok(files) => files,
+            Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(cause) => return Err(storage_error(cause)),
+        };
+        let mut entries = Vec::new();
+        while let Some(file) = files.next_entry().await.map_err(storage_error)? {
+            let path = file.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
+                continue;
+            }
+            let Some(id) = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .filter(|id| validate_id(id, "mem_").is_ok())
+            else {
+                continue;
+            };
+            if let Some(entry) = notebook.read(id).await.map_err(storage_error)? {
+                entries.push(entry);
+            }
+        }
+        entries.sort_by(|a, b| {
+            (b.header.updated_at.as_str(), &b.header.id)
+                .cmp(&(a.header.updated_at.as_str(), &a.header.id))
+        });
+        Ok(entries)
+    }
+}
+
+pub(crate) async fn list(State(state): State<App>) -> Result<Json<Vec<Entry>>, ApiError> {
+    state.memory.entries().await.map(Json)
 }
 
 pub(crate) async fn save(

@@ -8,24 +8,34 @@ const outcomes = { succeeded: '本轮完成', failed: '本轮失败', interrupte
 const toolStates = { streaming: '准备中', running: '运行中', completed: '完成', error: '失败' };
 const time = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const historyDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+const scheduleDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
 const compact = new Intl.NumberFormat('en', { notation:'compact', maximumFractionDigits:1 });
 const exact = new Intl.NumberFormat('zh-CN');
 const threeDays = 3 * 24 * 60 * 60 * 1000;
 const drafts = new Map();
 const shellDrafts = new Map();
+const draftImages = new Map();
+const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 let shellMode = false;
 let selectedMemories = [];
 const interrupting = new Set();
+const interruptedQueues = new Set();
+const resumingQueues = new Set();
+const prioritizingMessages = new Map();
 const recalling = new Set();
 const compactions = new Map();
 let context = null;
 let contextRequest = 0;
 let contextRequestedAt = -Infinity;
 let snapshot = null;
+let collaborationSummaries = new Map();
 let activity = {};
 const rememberedSession = localStorage.getItem('opencode-board-session');
+const pinnedSessionsKey = 'opencode-board-pinned-sessions';
+let pinnedSessions = loadPinnedSessions();
 let selected = null;
 const expandedSessions = new Set();
+const expandedCollaboration = new Set();
 const expandedChildOverflow = new Set();
 const childPreviewLimit = 5;
 let selectedAgent = null;
@@ -194,6 +204,20 @@ function isActive(agent) {
   return ['running', 'waiting'].includes(agent.status);
 }
 
+function renderChatPresence(agent, children) {
+  const presence = $('chat-presence');
+  const status = agent && isActive(agent) ? agent.status : '';
+  presence.hidden = !status;
+  if (!status) return;
+  const detail = phase(agent, children);
+  const text = status === 'waiting' ? detail.replace(/^等你处理/, '等主人处理')
+    : ({ '推理中':'正在推理…', '生成回复':'正在生成回复…', '运行中 · 暂无活动详情':'正在处理…' })[detail] ?? detail;
+  presence.dataset.status = status;
+  const label = $('chat-presence-text');
+  if (label.textContent !== text) label.textContent = text;
+  presence.title = text;
+}
+
 function isRecentSession(agent) {
   return isActive(agent) || hasRecentConversation(agent)
     || (!agent.parentId && !agent.lastConversationAt && agent.createdAt >= Date.now() - threeDays);
@@ -202,6 +226,75 @@ function isRecentSession(agent) {
 function matchesSession(agent, search) {
   return !search || [agent.title, agent.agent, agent.directory].some(value => value?.toLowerCase().includes(search));
 }
+
+function loadPinnedSessions() {
+  try {
+    const entries = JSON.parse(localStorage.getItem(pinnedSessionsKey) ?? '[]');
+    return new Map(entries.filter(entry => Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string'));
+  } catch {
+    return new Map();
+  }
+}
+
+function toggleSessionPin(id, title) {
+  if (!pinnedSessions.delete(id)) pinnedSessions.set(id, title);
+  try {
+    localStorage.setItem(pinnedSessionsKey, JSON.stringify([...pinnedSessions]));
+  } catch {
+    // Keep this tab usable when browser storage is unavailable.
+  }
+  renderBoard();
+  updateCollaborationPins();
+}
+
+function sessionPinButton(action) {
+  const pin = $('pin-session').cloneNode(true);
+  pin.removeAttribute('id');
+  pin.hidden = false;
+  pin.addEventListener('click', action);
+  return pin;
+}
+
+function renderPinnedSessions(byId, children, search, activeOnly, rows, revealMatches) {
+  const entries = [...pinnedSessions].reverse().filter(([id]) => !id.startsWith('collab_'))
+    .map(([id, title]) => ({ id, title, agent:byId.get(id) }));
+  const visible = entries.filter(({ agent, title }) => agent
+    ? (!workspace || (agent.directory ?? '未知工作目录') === workspace) && (!activeOnly || isActive(agent)) && matchesSession(agent, search)
+    : !workspace && !activeOnly && title.toLowerCase().includes(search));
+  const roots = new Map(visible.filter(({ agent }) => agent && !agent.parentId && !collaborationId(agent.id))
+    .map(({ id }) => [id, []]));
+  for (const row of rows) {
+    if (row.group && pinnedSessions.has(row.group.id)) roots.set(row.group.id, []);
+  }
+  let branch;
+  const remaining = rows.filter(row => {
+    if (row.depth === 0) branch = roots.get(row.group?.id ?? row.agent?.id);
+    if (!branch) return true;
+    branch.push(row);
+    return false;
+  });
+  const groupMembers = new Set([...roots.values()].flatMap(branch => branch[0]?.group?.agents.map(agent => agent.id) ?? []));
+  const shortcuts = new Map(visible.filter(({ id }) => !groupMembers.has(id)).map(({ id, title, agent }) => [id, [{
+    agent:agent ?? { id, title, status:'unknown' }, depth:0, unavailable:!agent, shortcut:true,
+  }]]));
+  const pinnedRows = [...pinnedSessions.keys()].reverse().flatMap(id => roots.get(id)?.length ? roots.get(id) : shortcuts.get(id) ?? []);
+  $('pinned-section').hidden = !pinnedRows.length;
+  syncNodes($('pinned-sessions'), pinnedRows, sessionRowKey, () => node('div'), (entry, row) => {
+    if (entry.group) renderCollaborationGroup(row, entry.group, entry.open, revealMatches);
+    else renderSessionRow(entry, row, byId, children, revealMatches);
+  });
+  return remaining;
+}
+
+$('pin-session').addEventListener('click', () => {
+  if (selectedAgent?.id === selected) toggleSessionPin(selected, selectedAgent.title);
+});
+window.addEventListener('storage', event => {
+  if (event.key !== pinnedSessionsKey && event.key !== null) return;
+  pinnedSessions = loadPinnedSessions();
+  renderBoard();
+  updateCollaborationPins();
+});
 
 function elapsed(start) {
   const seconds = Math.max(0, Math.floor((Date.now() - start) / 1000));
@@ -242,7 +335,7 @@ function renderBoard() {
   const agents = [...byId.values()];
   const children = new Map();
   const dirs = new Map();
-  const recent = agents.filter(agent => isRecentSession(agent) || agent.id === selected);
+  const recent = agents.filter(agent => isRecentSession(agent) || agent.id === selected || belongsToPinnedCollaboration(agent, byId));
   for (const agent of agents) {
     if (agent.parentId) {
       if (!children.has(agent.parentId)) children.set(agent.parentId, []);
@@ -261,139 +354,33 @@ function renderBoard() {
   const visible = recent.filter(agent => agent.id === selected || (
     (!workspace || (agent.directory ?? '未知工作目录') === workspace)
     && (!activeOnly || isActive(agent))
-    && matchesSession(agent, search)));
-  const rows = sessionTree(agents, visible, Boolean(search || activeOnly));
+    && (matchesSession(agent, search) || collaborationSummaries.get(collaborationId(agent.id))?.title.toLowerCase().includes(search))));
+  const revealMatches = Boolean(search || activeOnly);
+  const rows = renderPinnedSessions(byId, children, search, activeOnly, sessionTree(agents, visible, revealMatches), revealMatches);
   $('session-count').textContent = `最近会话 · ${rows.filter(row => row.depth === 0).length}`;
   if (!rows.length) {
     $('sessions').replaceChildren(node('small', '没有符合筛选条件的会话。'));
   } else {
-    syncNodes($('sessions'), rows, ({agent, depth, open, overflow}) => overflow === undefined
-      ? `session:${agent.id}` : JSON.stringify(['overflow', agent.id, depth, overflow, open]),
-    () => node('div'), ({agent, depth, open, hasChildren, overflow}, row) => {
-      const sub = children.get(agent.id) ?? [];
-      const workingChildren = sub.filter(child => child.status === 'running').length;
-      const started = agent.status === 'running' && agent.startedAt ? ` · ${elapsed(agent.startedAt)}` : '';
-      const statusText = phase(agent, sub) + started;
-      const parent = byId.get(agent.parentId);
-      const contentKey = JSON.stringify([agent, depth, open, hasChildren, overflow, Boolean(search || activeOnly), agent.id === selected, statusText, sub.length, workingChildren, parent?.title]);
-      if (row.dataset.contentKey === contentKey) return;
-      row.dataset.contentKey = contentKey;
-      row.className = `session-row${agent.parentId ? ' child-session' : ''}`;
-      row.style.setProperty('--depth', Math.min(depth, 4));
-      if (overflow !== undefined) {
-        const toggle = button(open ? `▴ 收起其余 ${overflow} 个` : `▾ 展开其余 ${overflow} 个`, () => {
-          if (open) expandedChildOverflow.delete(agent.id);
-          else expandedChildOverflow.add(agent.id);
-          renderBoard();
-          $(`overflow-${agent.id}`)?.focus();
-        });
-        toggle.id = `overflow-${agent.id}`;
-        toggle.className = 'session-action child-overflow';
-        toggle.setAttribute('aria-expanded', open);
-        toggle.setAttribute('aria-label', `${toggle.textContent}子 Agent（${agent.title}）`);
-        row.replaceChildren(toggle);
+    syncNodes($('sessions'), rows, sessionRowKey,
+    () => node('div'), ({group, agent, depth, open, hasChildren, overflow}, row) => {
+      if (group) {
+        renderCollaborationGroup(row, group, open, revealMatches);
         return;
       }
-      let toggle = row.querySelector('.session-toggle');
-      if (hasChildren) {
-        if (!toggle) {
-          toggle = node('button', '', 'session-toggle');
-          toggle.type = 'button';
-          toggle.id = `toggle-${agent.id}`;
-          row.prepend(toggle);
-        }
-        toggle.textContent = open ? '▾' : '▸';
-        toggle.onclick = () => {
-          if (open) expandedSessions.delete(agent.id);
-          else expandedSessions.add(agent.id);
-          renderBoard();
-          toggle.focus();
-        };
-        toggle.setAttribute('aria-expanded', open);
-        toggle.setAttribute('aria-label', `${open ? '折叠' : '展开'} ${agent.title} 的子 Agent`);
-        toggle.disabled = Boolean(search || activeOnly);
-      } else {
-        toggle?.remove();
-      }
-      let card = row.querySelector('.card');
-      if (!card) {
-        card = button('', () => selectSession(agent.id));
-        card.className = 'card';
-        row.append(card);
-      }
-      card.setAttribute('aria-pressed', agent.id === selected);
-      const meta = [agent.agent, agent.parentId && `父会话：${parent?.title ?? agent.parentId}`, sub.length && `${sub.length} 个子 Agent`].filter(Boolean).join(' · ');
-      const workingLabel = workingChildren ? `${workingChildren} 个子 Agent 正在运行` : '';
-      card.title = [agent.title, meta, statusText, workingLabel].filter(Boolean).join('\n');
-      let link = row.querySelector('.child-link');
-      if (depth > 0) {
-        if (!link) {
-          link = node('span', '', 'child-link');
-          link.setAttribute('aria-hidden', 'true');
-          row.insertBefore(link, card);
-        }
-        link.classList.toggle('working', agent.status === 'running');
-      } else {
-        link?.remove();
-      }
-      let title = card.querySelector('.card-title');
-      if (!title) {
-        title = node('span', '', 'card-title');
-        title.append(node('strong'));
-        card.prepend(title);
-      }
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      const icon = document.createElementNS(svg.namespaceURI, 'use');
-      svg.setAttribute('class', 'pixel-icon');
-      svg.setAttribute('viewBox', '0 0 16 16');
-      svg.setAttribute('shape-rendering', 'crispEdges');
-      svg.setAttribute('aria-hidden', 'true');
-      icon.setAttribute('href', agent.parentId ? '#pixel-sparkle' : '#pixel-sakura');
-      svg.append(icon);
-      title.querySelector('svg')?.remove();
-      title.prepend(svg);
-      title.querySelector('strong').textContent = agent.title;
-      let badge = title.querySelector('.working-children');
-      if (workingChildren) {
-        if (!badge) {
-          badge = node('span', '', 'working-children');
-          title.append(badge);
-        }
-        badge.textContent = `✦ ${workingChildren}`;
-        badge.setAttribute('aria-label', workingLabel);
-      } else {
-        badge?.remove();
-      }
-      let status = card.querySelector('.phase');
-      if (!status) {
-        status = node('span', '', 'phase');
-        card.append(status);
-      }
-      for (const item of card.querySelectorAll(':scope > small, :scope > .card-decoration')) item.remove();
-      status.className = `phase ${agent.status}`;
-      if (status.textContent !== statusText) status.textContent = statusText;
-      card.insertBefore(node('small', meta), status);
-      if (agent.model) card.append(node('small', modelName(agent.model)));
-      if (agent.tokens) card.append(node('small', tokenSummary(agent.tokens, compact)));
-      const decoration = svg.cloneNode(true);
-      decoration.setAttribute('class', 'card-decoration');
-      decoration.firstChild.setAttribute('href', agent.parentId ? '#pixel-sparkle' : '#pixel-petals');
-      const petals = card.querySelector('.card-petals');
-      card.insertBefore(decoration, petals);
-      if (agent.status === 'running' && !petals) {
-        const layer = node('span', '', 'card-petals');
-        layer.setAttribute('aria-hidden', 'true');
-        // Keep the layer attached so status and timer updates don't restart the fall.
-        for (let index = 0; index < 12; index++) layer.append(node('i'));
-        card.append(layer);
-      }
+      renderSessionRow({ agent, depth, open, hasChildren, overflow }, row, byId, children, revealMatches);
     });
   }
   const agent = byId.get(selected);
+  const pin = $('pin-session');
+  const pinned = pinnedSessions.has(selected);
+  pin.hidden = !current && !pinned;
+  pin.setAttribute('aria-pressed', pinned);
+  pin.title = pinned ? '取消置顶' : '置顶会话';
+  renderChatPresence(current, children.get(selected) ?? []);
   if (agent) {
-    $('detail-heading').firstChild.textContent = agent.title;
-    const context = [agent.parentId ? `子 Agent · 父会话：${byId.get(agent.parentId)?.title ?? agent.parentId}` : '主 Agent', current ? phase(agent, children.get(selected) ?? []) : '状态待更新', agent.directory ?? '未知目录'];
-    $('detail-heading').lastChild.textContent = context.join(' · ');
+    $('detail-title').textContent = agent.title;
+    const context = [agent.parentId ? `子 Agent · 父会话：${byId.get(agent.parentId)?.title ?? agent.parentId}` : '主 Agent', !current && '状态待更新', agent.directory ?? '未知目录'];
+    $('detail-context').textContent = context.filter(Boolean).join(' · ');
     const tokens = agent.tokens;
     const usage = tokens ? [tokenSummary(tokens, exact), `推理 ${exact.format(tokens.reasoning)}`, `缓存读 ${exact.format(tokens.cache.read)} / 写 ${exact.format(tokens.cache.write)}`] : [];
     $('token-usage').textContent = [modelName(agent.model), ...usage].filter(Boolean).join(' · ');
@@ -405,13 +392,168 @@ function renderBoard() {
     $('interrupt').hidden = !agent.canReply || (!interrupting.has(agent.id) && !isActive(agent) && !activity[agent.id]?.kind);
     $('interrupt').disabled = interrupting.has(agent.id);
   } else if (selected) {
-    $('detail-heading').lastChild.textContent = '此会话已离开当前快照。';
+    $('detail-context').textContent = '此会话已离开当前快照。';
     $('compose').hidden = true;
     $('context-panel').hidden = true;
     $('interrupt').hidden = true;
     $('token-usage').textContent = '';
   }
   if ($('history-dialog').open) renderHistoryPicker();
+}
+
+function sessionRowKey({ group, agent, depth, open, overflow, shortcut }) {
+  if (group) return `collaboration:${group.id}`;
+  if (shortcut) return `shortcut:${agent.id}`;
+  return overflow === undefined ? `session:${agent.id}` : JSON.stringify(['overflow', agent.id, depth, overflow, open]);
+}
+
+function hasSessionDraft(id) {
+  return Boolean(drafts.get(id)?.text.trim() || shellDrafts.get(id)?.text.trim() || draftImages.get(id)?.length);
+}
+
+function renderSessionRow({ agent, depth, open, hasChildren, overflow, unavailable = false }, row, byId, children, revealMatches) {
+  const sub = children.get(agent.id) ?? [];
+  const workingChildren = sub.filter(child => child.status === 'running').length;
+  const started = agent.status === 'running' && agent.startedAt ? ` · ${elapsed(agent.startedAt)}` : '';
+  const statusText = unavailable ? '会话暂不可用' : phase(agent, sub) + started;
+  const parent = byId.get(agent.parentId);
+  const pinned = pinnedSessions.has(agent.id);
+  const hasDraft = hasSessionDraft(agent.id);
+  const contentKey = JSON.stringify([agent, depth, open, hasChildren, overflow, revealMatches, agent.id === selected, pinned, statusText, sub.length, workingChildren, parent?.title, unavailable, hasDraft]);
+  if (row.dataset.contentKey === contentKey) return;
+  row.dataset.contentKey = contentKey;
+  row.className = `session-row${agent.parentId ? ' child-session' : ''}`;
+  row.style.setProperty('--depth', Math.min(depth, 4));
+  if (overflow !== undefined) {
+    const toggle = button(open ? `▴ 收起其余 ${overflow} 个` : `▾ 展开其余 ${overflow} 个`, () => {
+      if (open) expandedChildOverflow.delete(agent.id);
+      else expandedChildOverflow.add(agent.id);
+      renderBoard();
+      $(`overflow-${agent.id}`)?.focus();
+    });
+    toggle.id = `overflow-${agent.id}`;
+    toggle.className = 'session-action child-overflow';
+    toggle.setAttribute('aria-expanded', open);
+    toggle.setAttribute('aria-label', `${toggle.textContent}子 Agent（${agent.title}）`);
+    row.replaceChildren(toggle);
+    return;
+  }
+  let toggle = row.querySelector('.session-toggle');
+  if (hasChildren) {
+    if (!toggle) {
+      toggle = node('button', '', 'session-toggle');
+      toggle.type = 'button';
+      toggle.id = `toggle-${agent.id}`;
+      row.prepend(toggle);
+    }
+    toggle.textContent = open ? '▾' : '▸';
+    toggle.onclick = () => {
+      if (open) expandedSessions.delete(agent.id);
+      else expandedSessions.add(agent.id);
+      renderBoard();
+      toggle.focus();
+    };
+    toggle.setAttribute('aria-expanded', open);
+    toggle.setAttribute('aria-label', `${open ? '折叠' : '展开'} ${agent.title} 的子 Agent`);
+    toggle.disabled = revealMatches;
+  } else {
+    toggle?.remove();
+  }
+  let card = row.querySelector('.card');
+  if (!card) {
+    card = button('', () => selectSession(agent.id));
+    card.className = 'card';
+    row.append(card);
+  }
+  let pin = row.querySelector('.pin-icon-button');
+  if (!pin) {
+    pin = sessionPinButton(() => {
+      const hadFocus = document.activeElement === pin;
+      const current = snapshot?.agents.find(item => item.id === agent.id);
+      toggleSessionPin(agent.id, current?.title ?? agent.title);
+      if (hadFocus && !pin.isConnected) {
+        const isPinned = pinnedSessions.has(agent.id);
+        const destination = isPinned ? $('pinned-sessions') : $('sessions');
+        const moved = [...destination.children].find(item =>
+          item.dataset.key === `session:${agent.id}` || item.dataset.key === `shortcut:${agent.id}`);
+        (moved?.querySelector('.pin-icon-button') ?? $('search')).focus();
+      }
+    });
+    row.append(pin);
+  }
+  pin.setAttribute('aria-label', `置顶会话：${agent.title}`);
+  pin.setAttribute('aria-pressed', pinned);
+  pin.title = pinned ? '取消置顶' : '置顶会话';
+  card.disabled = unavailable;
+  card.setAttribute('aria-pressed', agent.id === selected);
+  const meta = [agent.agent, agent.parentId && `父会话：${parent?.title ?? agent.parentId}`, sub.length && `${sub.length} 个子 Agent`].filter(Boolean).join(' · ');
+  const workingLabel = workingChildren ? `${workingChildren} 个子 Agent 正在运行` : '';
+  card.title = [agent.title, meta, statusText, hasDraft && '有草稿', workingLabel].filter(Boolean).join('\n');
+  let link = row.querySelector('.child-link');
+  if (depth > 0 && agent.parentId) {
+    if (!link) {
+      link = node('span', '', 'child-link');
+      link.setAttribute('aria-hidden', 'true');
+      row.insertBefore(link, card);
+    }
+    link.classList.toggle('working', agent.status === 'running');
+  } else {
+    link?.remove();
+  }
+  let title = card.querySelector('.card-title');
+  if (!title) {
+    title = node('span', '', 'card-title');
+    title.append(node('strong'));
+    card.prepend(title);
+  }
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const icon = document.createElementNS(svg.namespaceURI, 'use');
+  svg.setAttribute('class', 'pixel-icon');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('shape-rendering', 'crispEdges');
+  svg.setAttribute('aria-hidden', 'true');
+  icon.setAttribute('href', agent.parentId ? '#pixel-sparkle' : '#pixel-sakura');
+  svg.append(icon);
+  title.querySelector('svg')?.remove();
+  title.prepend(svg);
+  title.querySelector('strong').textContent = agent.title;
+  const draftBadge = title.querySelector('.draft-badge');
+  if (hasDraft && !draftBadge) title.querySelector('strong').after(node('span', '有草稿', 'draft-badge'));
+  else if (!hasDraft) draftBadge?.remove();
+  let badge = title.querySelector('.working-children');
+  if (workingChildren) {
+    if (!badge) {
+      badge = node('span', '', 'working-children');
+      title.append(badge);
+    }
+    badge.textContent = `✦ ${workingChildren}`;
+    badge.setAttribute('aria-label', workingLabel);
+  } else {
+    badge?.remove();
+  }
+  let status = card.querySelector('.phase');
+  if (!status) {
+    status = node('span', '', 'phase');
+    card.append(status);
+  }
+  for (const item of card.querySelectorAll(':scope > small, :scope > .card-decoration')) item.remove();
+  status.className = `phase ${agent.status}`;
+  if (status.textContent !== statusText) status.textContent = statusText;
+  card.insertBefore(node('small', meta), status);
+  if (agent.model) card.append(node('small', modelName(agent.model)));
+  if (agent.tokens) card.append(node('small', tokenSummary(agent.tokens, compact)));
+  const decoration = svg.cloneNode(true);
+  decoration.setAttribute('class', 'card-decoration');
+  decoration.firstChild.setAttribute('href', agent.parentId ? '#pixel-sparkle' : '#pixel-petals');
+  const petals = card.querySelector('.card-petals');
+  card.insertBefore(decoration, petals);
+  if (agent.status === 'running' && !petals) {
+    const layer = node('span', '', 'card-petals');
+    layer.setAttribute('aria-hidden', 'true');
+    // Keep the layer attached so status and timer updates don't restart the fall.
+    for (let index = 0; index < 12; index++) layer.append(node('i'));
+    card.append(layer);
+  }
 }
 
 function renderWorkspaces(dirs, recent) {
@@ -477,6 +619,70 @@ function renderHistoryPicker() {
   $('history-more').hidden = matches.length <= historyLimit;
 }
 
+function collaborationId(sessionId) {
+  // The collaboration dispatcher assigns these IDs even on isolated board ports.
+  return /^ses_(collab_[A-Za-z0-9_-]+)_[0-7]$/.exec(sessionId)?.[1];
+}
+
+function belongsToPinnedCollaboration(agent, byId) {
+  const visited = new Set();
+  while (agent && !visited.has(agent.id)) {
+    if (pinnedSessions.has(collaborationId(agent.id))) return true;
+    visited.add(agent.id);
+    agent = byId.get(agent.parentId);
+  }
+  return false;
+}
+
+function renderCollaborationPin(pin, id, title) {
+  const pinned = pinnedSessions.has(id);
+  const label = pinned ? '取消置顶任务' : '置顶任务';
+  pin.setAttribute('aria-pressed', pinned);
+  pin.setAttribute('aria-label', `${label}：${title}`);
+  pin.title = label;
+}
+
+function renderCollaborationGroup(row, group, open, revealMatches) {
+  let toggle = row.firstElementChild;
+  if (!toggle) {
+    row.className = 'collaboration-row';
+    toggle = button('', () => {
+      if (expandedCollaboration.has(group.id)) expandedCollaboration.delete(group.id);
+      else expandedCollaboration.add(group.id);
+      renderBoard();
+      toggle.focus();
+    });
+    toggle.className = 'collaboration-toggle';
+    toggle.append(node('strong'), node('small'));
+    row.append(toggle);
+    const pin = sessionPinButton(() => {
+      toggleSessionPin(group.id, toggle.firstElementChild.title);
+      const destination = pinnedSessions.has(group.id) ? $('pinned-sessions') : $('sessions');
+      const moved = [...destination.children].find(item => item.dataset.key === `collaboration:${group.id}`);
+      (moved?.lastElementChild ?? $('search')).focus();
+    });
+    row.append(pin);
+  }
+  const summary = collaborationSummaries.get(group.id);
+  const demo = group.id === 'collab_sakura_demo';
+  const title = summary?.title ?? pinnedSessions.get(group.id) ?? (demo ? '跨仓演练' : '跨仓协作');
+  const running = group.agents.filter(agent => agent.status === 'running').length;
+  const waiting = group.agents.filter(agent => agent.status === 'waiting').length;
+  const status = [waiting && `${waiting} 个待处理`, running && `${running} 个运行中`].filter(Boolean);
+  if (!status.length) status.push(summary?.status ?? (demo ? '已完成' : '历史协作'));
+  toggle.firstElementChild.textContent = `${open ? '▾' : '▸'} ✦ ${title}`;
+  toggle.firstElementChild.title = title;
+  toggle.lastElementChild.textContent = group.count ? `${group.count} 个会话 · ${status.join(' · ')}` : status.join(' · ');
+  toggle.title = `${title}\n${toggle.lastElementChild.textContent}`;
+  toggle.setAttribute('aria-expanded', open);
+  toggle.setAttribute('aria-disabled', revealMatches);
+  toggle.disabled = revealMatches || !group.count;
+  toggle.classList.toggle('has-waiting', Boolean(waiting));
+  toggle.classList.toggle('has-running', Boolean(running));
+  toggle.classList.toggle('has-selection', group.agents.some(agent => agent.id === selected));
+  renderCollaborationPin(row.lastElementChild, group.id, title);
+}
+
 function sessionTree(agents, matches, revealMatches) {
   const byId = new Map(agents.map(agent => [agent.id, agent]));
   const selectedPath = new Set();
@@ -487,8 +693,27 @@ function sessionTree(agents, matches, revealMatches) {
     if (parent && !included.has(parent.id)) included.set(parent.id, parent);
   }
   const branches = new Map();
+  const groups = new Map();
+  for (const agent of agents) {
+    const id = collaborationId(agent.id);
+    if (!id || agent.parentId) continue;
+    if (!groups.has(id)) groups.set(id, { id, count:0, agents:[], roots:[] });
+    const group = groups.get(id);
+    group.count++;
+    group.agents.push(agent);
+  }
+  for (const agent of agents) {
+    let root = agent;
+    const ancestors = new Set();
+    while (root.parentId && byId.has(root.parentId) && !ancestors.has(root.id)) {
+      ancestors.add(root.id);
+      root = byId.get(root.parentId);
+    }
+    if (root !== agent) groups.get(collaborationId(root.id))?.agents.push(agent);
+  }
   const ordered = [...included.values()].sort((a,b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || a.id.localeCompare(b.id));
   for (const agent of ordered) {
+    if (!agent.parentId) groups.get(collaborationId(agent.id))?.roots.push(agent);
     if (!included.has(agent.parentId)) continue;
     if (!branches.has(agent.parentId)) branches.set(agent.parentId, []);
     branches.get(agent.parentId).push(agent);
@@ -521,8 +746,27 @@ function sessionTree(agents, matches, revealMatches) {
     rows.push({agent, depth:depth + 1, open:expanded, overflow:overflow.length});
     for (const child of overflow) visit(child, depth + 1, expanded);
   }
-  for (const agent of ordered) if (!included.has(agent.parentId)) visit(agent, 0, true);
+  const shownGroups = new Set();
+  for (const agent of ordered) {
+    if (included.has(agent.parentId)) continue;
+    const group = !agent.parentId && groups.get(collaborationId(agent.id));
+    if (!group) {
+      visit(agent, 0, true);
+    } else if (!shownGroups.has(group.id)) {
+      shownGroups.add(group.id);
+      const open = revealMatches || expandedCollaboration.has(group.id);
+      rows.push({group, depth:0, open});
+      for (const member of group.roots.sort((a, b) => a.id.localeCompare(b.id))) visit(member, 1, open);
+    }
+  }
   for (const agent of ordered) visit(agent, 0, true);
+  if (!workspace && !$('active-only').checked) {
+    const search = $('search').value.trim().toLowerCase();
+    for (const [id, title] of pinnedSessions) {
+      if (!id.startsWith('collab_') || groups.has(id) || !(collaborationSummaries.get(id)?.title ?? title).toLowerCase().includes(search)) continue;
+      rows.push({ group:{ id, count:0, agents:[] }, depth:0, open:false });
+    }
+  }
   return rows;
 }
 
@@ -543,8 +787,8 @@ function syncNodes(container, rows, key, create, update) {
   });
 }
 
-async function api(path, body) {
-  const options = { signal: AbortSignal.timeout(12000) };
+async function api(path, body, timeout = 12000) {
+  const options = { signal: AbortSignal.timeout(timeout) };
   if (body != null) Object.assign(options, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
   const response = await fetch(path, options);
   if (response.status === 204) return;
@@ -806,16 +1050,16 @@ async function loadModels(directory, version) {
 
 function openCreateDialog(mode) {
   createMode = mode;
-  const title = { session:'新建会话', loop:'新建 Loop', schedule:'新建定时任务', collaboration:'新建协作任务' }[mode];
+  const title = { session:'新建会话', loop:'新建 Loop', schedule:'新建定时任务' }[mode];
   $('loop-settings').hidden = mode !== 'loop';
   $('schedule-settings').hidden = mode !== 'schedule';
-  $('collaboration-settings').hidden = mode !== 'collaboration';
   $('schedule-zone').textContent = `（${scheduleZone}）`;
   $('create-heading').textContent = `✦ ${title}`;
-  $('make-session').textContent = { session:'在此目录创建会话', loop:'启动 Loop', schedule:'保存定时任务', collaboration:'生成协作计划' }[mode];
+  $('make-session').textContent = { session:'在此目录创建会话', loop:'启动 Loop', schedule:'保存定时任务' }[mode];
   $('folder-name').value = '';
   $('model-search').value = '';
-  const start = workspace && workspace.startsWith('/') ? workspace : selectedAgent?.directory ?? '';
+  const currentDirectory = workspace?.startsWith('/') ? workspace : selectedAgent?.directory ?? '';
+  const start = mode === 'session' ? '~/claude' : currentDirectory;
   $('workspace-path').value = start;
   $('create-dialog').showModal();
   browseWorkspace(start);
@@ -889,13 +1133,6 @@ $('make-session').addEventListener('click', async () => {
   const model = modelRef(pickerSelectedModel ?? (pickerVariant ? pickerDefaultModel : null), pickerVariant);
   const mode = createMode;
   const config = {};
-  if (mode === 'collaboration') {
-    const second = $('collaboration-directory').value.trim();
-    config.goal = $('collaboration-goal').value.trim();
-    config.acceptance = $('collaboration-acceptance').value.trim();
-    if (!second || !config.goal || !config.acceptance) { pickerFeedback('请填写第二个仓库、总目标和验收条件。'); return; }
-    config.directories = [directory, second];
-  }
   if (mode === 'loop') {
     config.goal = $('loop-goal').value.trim();
     config.completion = $('loop-completion').value.trim();
@@ -916,23 +1153,18 @@ $('make-session').addEventListener('click', async () => {
     config.tz = scheduleZone;
   }
   const key = JSON.stringify([directory, model, mode, config]);
-  const prefix = { session:'ses_', loop:'ses_loop_', schedule:'sched_', collaboration:'collab_' }[mode];
+  const prefix = { session:'ses_', loop:'ses_loop_', schedule:'sched_' }[mode];
   if (createAttempt?.key !== key) createAttempt = { key, id:`${prefix}${crypto.randomUUID().replaceAll('-', '')}` };
   creating = true;
   $('close-create').disabled = true;
   $('make-session').disabled = true;
   pickerFeedback('正在提交…');
   try {
-    const endpoint = { session:'/api/session', loop:'/api/loops', schedule:'/api/schedules', collaboration:'/api/collaboration' }[mode];
+    const endpoint = { session:'/api/session', loop:'/api/loops', schedule:'/api/schedules' }[mode];
     const session = await api(endpoint, { id:createAttempt.id, directory, model, ...config });
     createAttempt = undefined;
     if (mode !== 'session') {
       $('create-dialog').close();
-      if (mode === 'collaboration') {
-        for (const field of ['collaboration-directory', 'collaboration-goal', 'collaboration-acceptance']) $(field).value = '';
-        openCollaboration();
-        return;
-      }
       if (mode === 'schedule') {
         for (const field of ['schedule-name', 'schedule-prompt', 'schedule-start']) $(field).value = '';
         cadenceChoice.set(['once']);
@@ -959,16 +1191,336 @@ const loopLabels = { starting:'启动中', running:'运行中', waiting:'等你�
 const collaborationOrders = { parallel:'两个仓库并行', first_then_second:'仓库 1 → 仓库 2', second_then_first:'仓库 2 → 仓库 1' };
 const collaborationVerdicts = { pass:'通过', rework:'需返工', needs_input:'等主人决定' };
 
-function openCollaboration() {
+async function openCollaboration(taskId) {
   $('collaboration-feedback').textContent = '';
   $('collaboration-dialog').showModal();
-  refreshCollaboration();
+  await refreshCollaboration();
+  if (typeof taskId !== 'string') return;
+  const card = [...$('collaboration-list').children].find(item => item.dataset.key === `task:${taskId}`);
+  if (card) {
+    card.open = true;
+    card.firstElementChild.focus();
+    card.scrollIntoView({ block:'nearest' });
+  }
+}
+
+function updateCollaborationPins() {
+  for (const card of $('collaboration-list').querySelectorAll('.collaboration-card')) {
+    const pin = card.querySelector('.pin-icon-button');
+    renderCollaborationPin(pin, pin.dataset.taskId, pin.dataset.taskTitle);
+  }
 }
 $('open-collaboration').addEventListener('click', openCollaboration);
 $('new-collaboration').addEventListener('click', () => {
   $('collaboration-dialog').close();
-  openCreateDialog('collaboration');
+  $('create-collaboration-dialog').showModal();
 });
+$('close-create-collaboration').addEventListener('click', () => $('create-collaboration-dialog').close());
+$('create-collaboration-dialog').addEventListener('close', openCollaboration);
+$('create-collaboration-dialog').addEventListener('cancel', event => {
+  if ($('make-collaboration').disabled) event.preventDefault();
+});
+let collaborationAttempt;
+$('create-collaboration-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const submit = $('make-collaboration');
+  if (submit.disabled) return;
+  const input = {
+    goal:$('collaboration-goal').value.trim(), acceptance:$('collaboration-acceptance').value.trim(),
+    background:$('collaboration-background').value.trim(),
+    directories:$('collaboration-directories').value.split('\n').map(line => line.trim()).filter(Boolean),
+  };
+  const key = JSON.stringify(input);
+  if (collaborationAttempt?.key !== key) collaborationAttempt = { key, id:`collab_${crypto.randomUUID().replaceAll('-', '')}` };
+  submit.disabled = $('close-create-collaboration').disabled = true;
+  const feedback = $('create-collaboration-feedback');
+  setFeedback(feedback, '正在创建…');
+  try {
+    await api('/api/collaboration', { id:collaborationAttempt.id, ...input });
+    collaborationAttempt = null;
+    event.target.reset();
+    setFeedback(feedback, '');
+    $('create-collaboration-dialog').close();
+  } catch (error) {
+    setFeedback(feedback, error.message, true);
+  } finally {
+    submit.disabled = $('close-create-collaboration').disabled = false;
+  }
+});
+
+function collaborationNotes(input, names) {
+  const section = node('section', '', 'collaboration-stage collaboration-notes');
+  const heading = node('strong', '共享记录');
+  const entries = node('div', '', 'collaboration-notes');
+  const form = node('form', '', 'collaboration-notes');
+  const text = node('textarea');
+  text.rows = 2;
+  text.maxLength = 2000;
+  text.required = true;
+  text.placeholder = '记下新的约定或补充说明…';
+  text.setAttribute('aria-label', '新增共享记录');
+  const targets = node('div', '', 'collaboration-targets');
+  const actions = node('div', '', 'actions');
+  let attempt;
+  const save = async (notify, control) => {
+    if (!text.reportValidity() || !text.value.trim() || form.dataset.saving) return;
+    const selected = notify ? [...targets.querySelectorAll('input:checked')].map(check => Number(check.value)) : [];
+    if (notify && !selected.length) {
+      setFeedback($('collaboration-feedback'), '请先勾选要通知的角色。', true);
+      return;
+    }
+    const key = JSON.stringify([text.value, selected]);
+    if (attempt?.key !== key) attempt = { key, id:`note_${crypto.randomUUID().replaceAll('-', '')}` };
+    form.dataset.saving = 'true';
+    const sentText = text.value;
+    const saved = await collaborationAction(input.id, 'notes', { id:attempt.id, text:sentText, targets:selected }, control);
+    delete form.dataset.saving;
+    if (saved) {
+      attempt = null;
+      if (text.value === sentText) text.value = '';
+    }
+  };
+  form.addEventListener('submit', event => event.preventDefault());
+  actions.append(button('只记录', event => save(false, event.currentTarget)), button('记录并通知', event => save(true, event.currentTarget)));
+  form.append(text, targets, actions);
+  section.append(heading, entries, form);
+  updateCollaborationTargets(section, names);
+  return section;
+}
+
+function updateCollaborationTargets(section, names) {
+  const targets = section.querySelector('.collaboration-targets');
+  syncNodes(targets, names, ([name, index]) => `${index}:${name}`, ([name, index]) => {
+    const label = node('label');
+    const check = node('input');
+    check.type = 'checkbox';
+    check.value = index;
+    label.append(check, document.createTextNode(` ${name}`));
+    return label;
+  });
+}
+
+function shellAccessPicker(value, label, onChange) {
+  const options = [{ value:'ask', label:'逐次确认' }, { value:'allow', label:'信任此角色' }, { value:'deny', label:'禁止运行' }];
+  const choice = makeChoice(label, options, [value], { allowEmpty:false, onChange:([mode]) => {
+    choice.picker.dataset.mode = mode;
+    onChange?.(mode);
+  } });
+  choice.picker.classList.add('shell-access-picker');
+  choice.picker.dataset.mode = value;
+  return choice;
+}
+
+function roleShellSettings({ id, index, shell }) {
+  const section = node('div', '', 'actions role-shell-settings');
+  const control = shellAccessPicker(shell, '此角色的 Shell 权限', mode => {
+    save.hidden = mode === shell;
+    hint.hidden = mode !== 'allow';
+  });
+  const hint = node('small', '信任后，此角色可用你的本机账号运行 Shell 命令。', 'shell-access-hint');
+  hint.hidden = shell !== 'allow';
+  const feedback = node('small', '', 'feedback');
+  feedback.setAttribute('role', 'status');
+  const save = button('应用', async () => {
+    closeChoice(control.picker);
+    control.trigger.disabled = save.disabled = true;
+    setFeedback(feedback, '正在应用…');
+    try {
+      const [mode] = control.values();
+      await api(`/api/collaboration/${encodeURIComponent(id)}/role/${index}/permissions`, mode);
+      shell = mode;
+      setFeedback(feedback, '已应用。已弹出的授权仍需单独处理。');
+      refreshDetail();
+      refreshCollaboration();
+    } catch (error) {
+      setFeedback(feedback, error.message, true);
+    } finally {
+      control.trigger.disabled = save.disabled = false;
+      save.hidden = control.values()[0] === shell;
+    }
+  });
+  save.hidden = true;
+  save.className = 'session-action shell-access-apply';
+  section.append(node('strong', 'Shell 权限', 'role-shell-heading'), control.picker, save, hint, feedback);
+  return section;
+}
+
+function renderRoleShell(access) {
+  const container = $('chat-role-permissions');
+  const key = JSON.stringify(access ?? null);
+  if (container.dataset.contentKey === key) return;
+  container.dataset.contentKey = key;
+  container.hidden = !access;
+  container.replaceChildren();
+  if (!access) return;
+  if (access.shell) {
+    container.append(roleShellSettings(access));
+    return;
+  }
+  const actions = node('div', '', 'actions role-shell-settings');
+  const shortcut = button('查看任务权限 →', () => openCollaboration(access.id));
+  shortcut.className = 'session-action shell-access-apply';
+  shortcut.setAttribute('aria-haspopup', 'dialog');
+  actions.append(node('strong', access.index === 0 ? '计划拆分' : '只读角色', 'role-shell-heading'),
+    node('small', '此角色不开放 Shell。'), shortcut);
+  if (access.canSubmitFeedback) {
+    const form = node('form', '', 'delivery-feedback-form');
+    form.id = 'delivery-feedback-form';
+    const text = node('input');
+    text.required = true;
+    text.placeholder = '例如：交付链接打不开';
+    text.setAttribute('aria-label', '交付反馈内容');
+    const feedback = node('small', '', 'feedback');
+    feedback.setAttribute('role', 'status');
+    const submit = node('button', '交给主 Agent', 'session-action delivery-feedback-send');
+    submit.type = 'submit';
+    form.hidden = true;
+    let attempt;
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const value = text.value.trim();
+      if (!value || submit.disabled) return;
+      if (attempt?.text !== value) attempt = { text:value, id:`msg_${crypto.randomUUID().replaceAll('-', '')}` };
+      submit.disabled = true;
+      try {
+        await api(`/api/collaboration/${encodeURIComponent(access.id)}/feedback`, attempt);
+        setFeedback(feedback, '已交给主 Agent。');
+        refreshDetail();
+      } catch (error) {
+        setFeedback(feedback, error.message, true);
+        submit.disabled = false;
+      }
+    });
+    const toggle = button('提交交付反馈', () => {
+      form.hidden = !form.hidden;
+      toggle.setAttribute('aria-expanded', String(!form.hidden));
+      if (!form.hidden) text.focus();
+    });
+    toggle.className = 'session-action delivery-feedback-toggle';
+    toggle.setAttribute('aria-controls', form.id);
+    toggle.setAttribute('aria-expanded', 'false');
+    const pixel = node('span', '', 'delivery-feedback-icon');
+    pixel.setAttribute('aria-hidden', 'true');
+    toggle.prepend(pixel);
+    const chevron = node('span', '▾', 'choice-chevron');
+    chevron.setAttribute('aria-hidden', 'true');
+    toggle.append(chevron);
+    actions.append(toggle);
+    form.append(text, submit, feedback);
+    container.append(actions, form);
+  } else {
+    container.append(actions);
+  }
+  const delivery = access.deliveryFeedback;
+  if (delivery && (!delivery.done || delivery.error)) container.append(node('small', delivery.error ?? (delivery.dispatched ? '已派回实施角色 · 等待处理或复验' : '主 Agent 正在处理交付反馈'), delivery.error ? 'error-message' : ''));
+}
+
+function renderCollaborationReview(container, review) {
+  const key = JSON.stringify(review ?? null);
+  if (key === container.dataset.contentKey) return;
+  container.dataset.contentKey = key;
+  container.replaceChildren();
+  container.hidden = !review;
+  if (!review) return;
+  const { id, plan, paused, revision, error } = review;
+  if (!plan && !error) {
+    container.append(node('strong', paused ? '协作计划已暂停' : revision ? '主 Agent 正在重拟协作计划' : '主 Agent 正在拆分协作计划'));
+    container.append(node('p', '计划就绪后会在这里显示。确认前不会派工。'));
+    return;
+  }
+
+  const heading = node('h3', plan ? '待确认协作计划' : '协作计划未生成');
+  container.append(heading);
+  container.append(node('p', plan ? '检查角色分工和交付顺序。确认后才会派工，最后由独立 Agent 验收。' : error, plan ? '' : 'error-message'));
+  if (plan?.order) container.append(node('p', `派工顺序：${collaborationOrders[plan.order]}`));
+
+  const actions = node('div', '', 'actions');
+  const feedback = node('p', '', 'feedback');
+  feedback.setAttribute('role', 'status');
+  const form = node('form');
+  form.hidden = true;
+  const label = node('label', '修改意见');
+  const input = node('textarea');
+  input.required = true;
+  input.rows = 3;
+  input.maxLength = 6000;
+  input.placeholder = '例如：加一个独立的产品 Agent，先定交互、接口约定和验收标准，再交给前后端实现。';
+  label.append(input);
+  const submit = node('button', '提交修改意见', 'primary');
+  submit.type = 'submit';
+  const cancel = button('取消', () => toggleRevision(false));
+  form.append(label, submit, cancel);
+
+  const revise = button(plan ? '退回修改' : '补充意见并重试', () => toggleRevision(true));
+  const shellControls = new Map();
+  const approve = button('确认并派工', () => {
+    const shell = Object.fromEntries([...shellControls].map(([index, control]) => [index, control.values()[0]]));
+    act('approve', { revision, shell }, '正在确认并派工…');
+  });
+  approve.className = 'primary';
+  if (plan) actions.append(approve);
+  actions.append(revise);
+  if (paused) container.append(node('p', '请在协作任务卡里继续派工，再确认或退回计划。'));
+  container.append(actions, form, feedback);
+
+  if (plan) {
+    const roles = plan.roles?.length ? plan.roles : plan.assignments.map((assignment, index) => ({ name:`仓库 ${index + 1} · 实施`, assignment }));
+    const list = node('ol', '', 'collaboration-plan-roles');
+    for (const [index, role] of roles.entries()) {
+      const item = node('li');
+      const details = node('details');
+      const summary = node('summary', role.name);
+      if (role.read_only) summary.append(node('small', '只读', 'role-read-only'));
+      if (role.after?.length) summary.append(node('small', ` · 等待 ${role.after.map(i => roles[i - 1].name).join('、')}`));
+      details.append(summary, node('p', role.assignment));
+      item.append(details);
+      if (!role.read_only) {
+        const label = node('div', '', 'role-shell-choice');
+        label.append(node('small', 'Shell 权限'));
+        const control = shellAccessPicker('ask', `${role.name}的 Shell 权限`);
+        control.trigger.disabled = paused;
+        shellControls.set(index + 1, control);
+        label.append(control.picker);
+        item.append(label);
+      }
+      list.append(item);
+    }
+    container.append(list, node('small', '信任后，该角色可用你的本机账号运行 Shell 命令；只读角色不开放 Shell。'));
+  }
+
+  approve.disabled = revise.disabled = paused;
+  function toggleRevision(open) {
+    form.hidden = !open;
+    actions.hidden = open;
+    (open ? input : revise).focus();
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) {
+      setFeedback(feedback, '请填写修改意见。', true);
+      input.focus();
+      return;
+    }
+    act('revise', { revision, feedback:text }, '正在退回给主 Agent…');
+  });
+  async function act(action, body, pending) {
+    for (const { picker } of shellControls.values()) closeChoice(picker);
+    const controls = [approve, revise, submit, cancel, input, ...[...shellControls.values()].map(choice => choice.trigger)];
+    if (approve.disabled) return;
+    controls.forEach(control => control.disabled = true);
+    setFeedback(feedback, pending);
+    try {
+      await api(`/api/collaboration/${encodeURIComponent(id)}/${action}`, body);
+      setFeedback(feedback, action === 'approve' ? '计划已确认，等待派工。' : '修改意见已提交，等待主 Agent 重拟。');
+      refreshDetail();
+      refreshCollaboration();
+    } catch (error) {
+      setFeedback(feedback, error.message, true);
+      controls.forEach(control => control.disabled = false);
+    }
+  }
+}
 
 let collaborationLoading = false;
 async function refreshCollaboration() {
@@ -980,43 +1532,134 @@ async function refreshCollaboration() {
       const id = `ses_${task.input.id}_${index}`;
       return snapshot?.agents.find(agent => agent.id === id && agent.canReply)?.status ?? null;
     }) }));
-    syncNodes($('collaboration-list'), rows.length ? rows : [null], row => JSON.stringify(row), row => {
-      if (!row) return node('small', '还没有协作任务。用两个仓库试一次分工、交接和验收。');
+    syncNodes($('collaboration-list'), rows.length ? rows : [null], row => row ? `task:${row.task.input.id}` : 'empty', row => {
+      if (!row) return node('small', '还没有协作任务。可以先填一个目标，让主 Agent 提出分工。');
+      const card = node('details', '', 'collaboration-card');
+      const summary = node('summary');
+      summary.append(node('strong'), node('small'));
+      const { id, goal } = row.task.input;
+      const pin = sessionPinButton(event => {
+        event.preventDefault();
+        toggleSessionPin(id, goal);
+      });
+      pin.dataset.taskId = id;
+      pin.dataset.taskTitle = goal;
+      summary.append(pin);
+      const details = node('div', '', 'collaboration-details');
+      details.append(node('section', '', 'request collaboration-plan'), node('div', '', 'collaboration-stages'), collaborationNotes(row.task.input, []));
+      card.append(summary, details);
+      return card;
+    }, (row, card) => {
+      if (!row) return;
       const { task, sessions } = row;
-      const { input, plan, steps, reports, review } = task;
-      const card = node('article', '', 'collaboration-card');
-      card.append(node('h3', input.goal), node('small', `验收条件：${input.acceptance}`));
-      if (plan) card.append(node('strong', `派工顺序：${collaborationOrders[plan.order]}`));
-      const names = ['主 Agent · 拆分', '仓库 1 · 实施', '仓库 2 · 实施', '独立验收'];
+       const { input, plan, steps, reports, review, alignment, confirmed = {}, discussions = [], review_history: reviewHistory = [] } = task;
+      const contentKey = JSON.stringify(row);
+      if (card.dataset.contentKey === contentKey) return;
+      card.dataset.contentKey = contentKey;
+      const summary = card.firstElementChild;
+      const [reviewSection, details, notesSection] = card.lastElementChild.children;
+      renderCollaborationPin(summary.lastElementChild, input.id, input.goal);
+      renderCollaborationReview(reviewSection, task.approved ? null : { id:input.id, plan, paused:task.paused, revision:task.revision, error:steps[0].error });
+      const delivered = Number(Boolean(plan)) + reports.filter(report => report?.decision === 'delivered').length + Number(Boolean(review));
+      const waiting = sessions.filter(status => status === 'waiting').length;
+      const running = sessions.filter(status => status === 'running').length;
+       const status = review ? collaborationVerdicts[review.verdict]
+         : waiting ? `${waiting} 个等主人处理`
+         : reports.some(report => report?.decision === 'needs_input') || discussions.some(topic => topic.error && !topic.reply) ? '等主人决定'
+        : steps.some(step => step.error) ? '停止推进'
+        : task.paused ? '已暂停'
+        : running ? `${running} 个运行中`
+         : discussions.some(topic => !topic.reply) ? '有角色在等回复'
+         : reviewHistory.length ? `返工与复验 · 第 ${reviewHistory.length} 轮`
+         : alignment && Object.keys(confirmed).length < plan.roles.filter(role => !role.read_only).length ? '正在对齐约定'
+         : !plan ? (task.revision ? '正在重拟计划' : '正在拆分') : task.approved ? '实施与验收' : '待确认计划';
+      summary.firstElementChild.textContent = input.goal;
+      summary.firstElementChild.title = input.goal;
+      summary.children[1].textContent = `${status} · 已交付 ${delivered}/${steps.length}`;
+      details.replaceChildren(node('small', `验收条件：${input.acceptance}`));
+      if (input.background) details.append(node('p', `共享背景：${input.background}`));
+      if (input.directories.length) details.append(node('small', `关联目录：${input.directories.join(' · ')}`));
+      if (plan?.order) details.append(node('strong', `派工顺序：${collaborationOrders[plan.order]}`));
+      const names = !plan && steps.length === 1 ? ['主 Agent · 拆分']
+        : task.flexible ? ['主 Agent · 拆分', ...(plan?.roles ?? []).map(role => role.name), ...(plan ? ['独立验收'] : [])]
+        : ['主 Agent · 拆分', '仓库 1 · 实施', '仓库 2 · 实施', '独立验收'];
+      const reviewIndex = steps.length - 1;
       for (const [index, name] of names.entries()) {
         const stage = node('div', '', 'collaboration-stage');
         const step = steps[index];
-        const result = index === 0 ? plan : index === 3 ? review : reports[index - 1];
-        const status = result?.decision === 'needs_input' ? '等主人决定' : result ? '已交付' : step.error ? '停止推进' : sessions[index] === 'waiting' ? '等主人处理' : step.sent ? '已派发' : step.submitting ? '正在投递' : '尚未派发';
+        const result = index === 0 ? plan : index === reviewIndex ? review : reports[index - 1];
+         const topic = discussions.find(topic => topic.from === index && !topic.reply);
+         const status = result?.decision === 'needs_input' || topic?.error ? '等主人决定' : topic ? `等 ${names[topic.to]} 回复` : result ? '已交付' : step.error ? '停止推进' : sessions[index] === 'waiting' ? '等主人处理' : step.sent ? '已派发' : step.submitting ? '正在投递' : '尚未派发';
         stage.append(node('strong', `${name} · ${status}`));
-        if (index === 1 || index === 2) {
-          stage.append(node('small', input.directories[index - 1]));
-          if (plan) stage.append(node('p', plan.assignments[index - 1]));
+        if (index > 0 && index < reviewIndex) {
+          const role = plan?.roles?.[index - 1];
+          const directories = role ? role.directories.map(i => input.directories[i - 1]) : [input.directories[index - 1]];
+          stage.append(node('small', directories.length ? directories.join(' · ') : '任务专用目录'));
+          if (role?.read_only) stage.append(node('small', '只读'));
+          else if (task.approved) stage.append(roleShellSettings({ id:input.id, index, shell:step.shell ?? 'ask' }));
+           const pending = role?.after.filter(i => reports[i - 1]?.decision !== 'delivered');
+           if (pending?.length) stage.append(node('small', `交付依赖：${pending.map(i => names[i]).join('、')}`));
+           if (plan) stage.append(node('p', role?.assignment ?? plan.assignments[index - 1]));
+           if (alignment?.[index]) stage.append(node('small', confirmed[index] ? `已确认约定：${confirmed[index]}` : `待共同确认：${alignment[index]}`));
           if (result?.decision === 'delivered') stage.append(node('small', `交接：${result.summary}\n文件：${result.files}\n测试：${result.tests}`));
-          if (result?.decision === 'needs_input') stage.append(node('p', `等主人决定：${result.question}\n${result.summary}`));
-        }
-        if (index === 3 && review) stage.append(node('p', `${collaborationVerdicts[review.verdict]}：${review.summary}`));
+           if (result?.decision === 'needs_input') stage.append(node('p', `等主人决定：${result.question}\n${result.summary}`), collaborationAnswer(input.id, `role/${index}/answer`));
+       }
+       if (discussions.length || reviewHistory.length) {
+         const discussionSection = node('section', '', 'request collaboration-plan');
+         discussionSection.append(node('h3', '协作讨论'));
+         for (const [index, topic] of discussions.entries()) {
+           const entry = node('div', '', 'collaboration-stage');
+           entry.append(node('strong', `${names[topic.from]} @${names[topic.to]}`), node('p', topic.question));
+           if (topic.reply) entry.append(node('small', `${topic.owner_answered ? '主人' : names[topic.to]} 回复：${topic.reply}`));
+           else if (topic.error) entry.append(node('p', `等主人决定：${topic.error}`, 'error-message'), collaborationAnswer(input.id, `discussion/${index}/answer`));
+           else entry.append(node('small', `等待 ${names[topic.to]} 回复`));
+           discussionSection.append(entry);
+         }
+         for (const [index, finding] of reviewHistory.entries()) {
+           const entry = node('div', '', 'collaboration-stage');
+           entry.append(node('strong', `独立验收 · 第 ${index + 1} 次返工`), node('p', finding.summary));
+           if (finding.owners?.length) entry.append(node('small', `派回：${finding.owners.map(i => names[i]).join('、')}`));
+           discussionSection.append(entry);
+         }
+         details.append(discussionSection);
+       }
+       if (review && review.verdict !== 'pass') {
+         const section = node('div', '', 'collaboration-stage');
+         const options = names.flatMap((name, index) => index > 0 && index < reviewIndex && !plan?.roles?.[index - 1]?.read_only ? [{ value:index, label:name }] : []);
+         const owners = makeChoice('返工负责人', options, review.owners ?? [], { multiple:true });
+         const feedback = node('textarea');
+         feedback.placeholder = '补充决定或返工要求（可选）';
+         feedback.setAttribute('aria-label', '补充返工要求');
+         section.append(node('small', reviewHistory.length ? '自动返工后仍未通过，请选择下一轮负责人。' : '请选择负责处理验收意见的角色。'), owners.picker, feedback,
+           button('派回返工并复验', event => collaborationAction(input.id, 'rework', { round:reviewHistory.length, owners:owners.values().map(Number), feedback:feedback.value }, event.currentTarget)));
+         details.append(section);
+       }
+        if (index === reviewIndex && review) stage.append(node('p', `${collaborationVerdicts[review.verdict]}：${review.summary}`));
         if (step.error) stage.append(node('small', step.error, 'error-message'));
         if (step.dispatch_note) stage.append(node('small', `投递待确认：${step.dispatch_note}`));
         if (sessions[index]) stage.append(button('打开会话', () => {
           $('collaboration-dialog').close();
           selectSession(`ses_${input.id}_${index}`);
         }));
-        card.append(stage);
+        details.append(stage);
       }
+      const notes = task.notes ?? [];
+      const entries = notesSection.children[1];
+      syncNodes(entries, notes.length ? notes : [null], note => JSON.stringify(note), note => {
+        if (!note) return node('small', '还没有追加记录。');
+        const entry = node('div', '', 'collaboration-stage');
+        entry.append(node('small', note.author == null ? '主人' : names[note.author]), node('p', note.text));
+        if (note.targets.length) entry.append(node('small', note.targets.map(index => `${names[index]}：${note.sent.includes(index) ? '已投递' : '待投递'}`).join(' · ')));
+        if (note.error) entry.append(node('small', note.error, 'error-message'));
+        return entry;
+      });
+      updateCollaborationTargets(notesSection, names.map((name, index) => [name, index]));
       if (!review) {
         const actions = node('div', '', 'actions');
-        if (plan && !task.approved && !task.paused) actions.append(button('确认计划并派工', event => collaborationAction(input.id, 'approve', {}, event.currentTarget)));
         actions.append(button(task.paused ? '继续派工' : '暂停后续派工', event => collaborationAction(input.id, 'pause', !task.paused, event.currentTarget)));
         if (task.paused) actions.append(node('small', '已暂停后续派工，已发出的会话仍可继续。'));
-        card.append(actions);
+        details.append(actions);
       }
-      return card;
     });
   } catch (error) {
     setFeedback($('collaboration-feedback'), error.message, true);
@@ -1025,12 +1668,22 @@ async function refreshCollaboration() {
   }
 }
 
+function collaborationAnswer(id, action) {
+  const row = node('div', '', 'actions');
+  const input = node('input');
+  input.placeholder = '填写决定，继续推进';
+  input.setAttribute('aria-label', '主人答复');
+  row.append(input, button('发送答复', event => collaborationAction(id, action, { text:input.value }, event.currentTarget)));
+  return row;
+}
+
 async function collaborationAction(id, action, body, control) {
   control.disabled = true;
   $('collaboration-feedback').textContent = '';
   try {
     await api(`/api/collaboration/${encodeURIComponent(id)}/${action}`, body);
     await refreshCollaboration();
+    return true;
   } catch (error) {
     setFeedback($('collaboration-feedback'), error.message, true);
   } finally {
@@ -1083,8 +1736,13 @@ async function refreshSchedules() {
   try {
     const schedules = await api('/api/schedules');
     if (!$('loop-dialog').open || $('schedule-panel').hidden) return;
-    setFeedback(feedback, schedules.length ? '' : '暂无定时任务。');
-    syncNodes(list, schedules, entry => JSON.stringify([entry, snapshot?.agents.some(agent => agent.id === entry.sessionId)]), renderSchedule);
+    const upcoming = schedules.filter(entry => {
+      const once = entry.local ? entry.trigger.cadence === 'once' : entry.trigger.type === 'at';
+      const triggered = once && entry.status !== 'paused' && Number.isFinite(entry.lastRunAt) && !Number.isFinite(entry.nextDueAt);
+      return entry.status !== 'done' && !triggered;
+    });
+    setFeedback(feedback, upcoming.length ? '' : '暂无待触发的定时任务。');
+    syncNodes(list, upcoming, entry => JSON.stringify([entry, snapshot?.agents.some(agent => agent.id === entry.sessionId)]), renderSchedule);
   } catch (error) {
     setFeedback(feedback, `无法读取定时任务：${error.message}`, true);
   } finally {
@@ -1096,15 +1754,20 @@ function renderSchedule(entry) {
   const card = node('section', '', 'loop-run');
   const labels = { active:'已启用', paused:'已暂停', done:'已结束' };
   const trigger = entry.trigger;
+  const scheduledAt = entry.local ? trigger.startAt : Date.parse(trigger.at);
+  const plannedTime = Number.isFinite(scheduledAt) ? `北京时间 ${scheduleDate.format(scheduledAt)}` : '';
   const cadence = entry.local
-    ? `${{ once:'单次', daily:'每天', weekly:'每周' }[trigger.cadence]} · ${trigger.start.replace('T', ' ').slice(0, 16)}`
-    : { at:`一次 · ${trigger.at}`, every:`每隔 · ${trigger.every}`, cron:`Cron · ${trigger.cron}` }[trigger.type];
-  card.append(node('strong', entry.name || entry.id), node('small', [entry.running ? '运行中' : labels[entry.status] ?? entry.status, cadence, entry.tz].filter(Boolean).join(' · ')));
+    ? { once:'一次', daily:'每天', weekly:'每周' }[trigger.cadence]
+    : { at:'一次', every:`每隔 · ${trigger.every}`, cron:`Cron · ${trigger.cron}` }[trigger.type];
+  const recurring = entry.local ? trigger.cadence !== 'once' : trigger.type === 'cron';
+  const zone = recurring && entry.tz ? `调度时区：${entry.tz === 'Asia/Shanghai' ? '北京时间' : entry.tz}` : '';
+  const plan = entry.local && recurring && plannedTime ? `首次：${plannedTime}` : plannedTime;
+  card.append(node('strong', entry.name || entry.id), node('small', [entry.running ? '运行中' : labels[entry.status] ?? entry.status, cadence, plan, zone].filter(Boolean).join(' · ')));
   if (entry.directory) card.append(node('small', entry.directory));
-  if (Number.isFinite(entry.nextDueAt)) card.append(node('small', `下次运行：${historyDate.format(entry.nextDueAt)}`));
+  if (Number.isFinite(entry.nextDueAt)) card.append(node('small', `下次运行：北京时间 ${scheduleDate.format(entry.nextDueAt)}`));
   if (Number.isFinite(entry.lastRunAt)) {
     const outcomes = { fired:'已触发', succeeded:'已完成', late:'延迟', skipped:'已跳过', failed:'失败', expired:'已过期' };
-    card.append(node('small', `上次运行：${historyDate.format(entry.lastRunAt)}${entry.lastOutcome ? ` · ${outcomes[entry.lastOutcome] ?? entry.lastOutcome}` : ''}`));
+    card.append(node('small', `上次运行：北京时间 ${scheduleDate.format(entry.lastRunAt)}${entry.lastOutcome ? ` · ${outcomes[entry.lastOutcome] ?? entry.lastOutcome}` : ''}`));
   }
   if (entry.note) card.append(node('small', entry.note));
   if (entry.local) {
@@ -1185,6 +1848,7 @@ async function loopAction(id, action, body, control) {
 
 function selectSession(id) {
   if (selected === id) return;
+  closeSideChat(false);
   selected = id;
   ++sessionModelsRequest;
   closeChoice($('session-model-picker'));
@@ -1196,6 +1860,10 @@ function selectSession(id) {
   for (let parent = selectedAgent?.parentId; parent && !ancestors.has(parent); parent = byId.get(parent)?.parentId) {
     ancestors.add(parent);
     expandedSessions.add(parent);
+  }
+  for (const ancestor of ancestors) {
+    const group = collaborationId(ancestor);
+    if (group) expandedCollaboration.add(group);
   }
   localStorage.setItem('opencode-board-session', id);
   detailCache = null;
@@ -1213,7 +1881,10 @@ function selectSession(id) {
   $('history').replaceChildren(node('small', canReply ? '正在加载…' : 'OpenCode 尚未提供此会话的详情。'));
   updateJumpToLatest();
   $('requests').replaceChildren();
+  renderCollaborationReview($('chat-collaboration-plan'), null);
+  renderRoleShell(null);
   $('queued-messages').replaceChildren();
+  renderQueueResume([]);
   setShellMode(false);
   $('send-status').textContent = '';
   renderBoard();
@@ -1328,6 +1999,11 @@ function updateHistoryButton() {
 
 function renderDetail(data) {
   renderContext();
+  renderCollaborationReview($('chat-collaboration-plan'), data.collaborationReview);
+  renderRoleShell(data.collaborationRolePermissions);
+  if (!data.queued?.length && !data.warnings?.some(warning => warning.startsWith('消息队列不可用'))) {
+    interruptedQueues.delete(selected);
+  }
   renderQueue(data.queued ?? []);
   renderHistory(data.warnings);
   const history = $('history');
@@ -1378,23 +2054,20 @@ function renderHistory(warnings, prepending = false) {
       if (!message) return node('small', text);
       const item = node('article', '', `message ${message.type}`);
       item.dataset.messageId = message.id;
-      const author = chatAuthors[message.type];
+      const author = message.author ?? chatAuthors[message.type];
       const heading = node('div', '', 'message-heading');
       heading.append(node('small', `${author}${message.created ? ` · ${time.format(message.created)}` : ''}`));
+      if (message.discussionLabel) heading.append(node('span', `协作讨论 · ${message.discussionLabel}`, 'discussion-badge'));
       item.append(heading);
       const memoryParts = [];
       for (const part of message.parts) {
         if (part.type === 'text') {
-          item.append(node('p', part.text));
+          if (part.text) item.append(node('p', part.text));
           if (part.text) memoryParts.push(part.text);
         }
         if (part.type === 'markdown') {
-          const content = node('div', '', 'markdown');
-          // The Rust renderer escapes raw HTML and sanitizes the resulting markup.
-          content.innerHTML = part.html;
+          const content = chatMarkdown(part.html);
           memoryParts.push(part.text ?? content.textContent);
-          for (const link of content.querySelectorAll('a[href]')) link.target = '_blank';
-          addCodeCopyButtons(content);
           item.append(content);
         }
         if (part.type === 'tool') {
@@ -1414,6 +2087,8 @@ function renderHistory(warnings, prepending = false) {
           chips.append(...part.ids.map(id => node('span', `@${id}`)));
           item.append(chips);
         }
+        if (part.type === 'images') item.append(node('small', `图片附件：${part.names.join('、')}`));
+        if (part.type === 'memories') item.append(memoryReferences(part.entries));
         if (part.type === 'shell') {
           item.append(node('p', `$ ${part.command}`));
           const status = { running:'运行中', exited:'已退出', timeout:'超时', killed:'已终止' }[part.status];
@@ -1532,28 +2207,97 @@ $('compact').addEventListener('click', async () => {
 
 function renderQueue(queued) {
   const id = selected;
-  syncNodes($('queued-messages'), queued, message => JSON.stringify([message, recalling.has(message.id)]), message => {
+  renderQueueResume(queued);
+  syncNodes($('queued-messages'), queued, message => JSON.stringify(message), message => {
     const row = node('div', '', 'queued-message');
-    const preview = node('small', `排队中 · ${message.text}`);
+    const content = node('div', '', 'queued-message-content');
+    const preview = node('small', ['排队中', message.text, message.images?.length && `${message.images.length} 张图片`].filter(Boolean).join(' · '));
     preview.title = message.text;
+    content.append(preview);
+    if (message.memories?.length) content.append(memoryReferences(message.memories));
+    const actions = node('div', '', 'queued-message-actions');
+    const prioritize = button('优先发送', () => prioritizeMessage(id, message));
+    prioritize.className = 'session-action prioritize-button';
+    prioritize.title = '让 Agent 在下一次调用模型前读取这条消息';
     const recall = button('', () => recallMessage(id, message));
     recall.className = 'session-action recall-button';
-    recall.disabled = recalling.has(message.id);
     const icon = node('span', '↶', 'recall-icon');
     icon.setAttribute('aria-hidden', 'true');
     recall.append(icon, document.createTextNode('撤回'));
-    row.append(preview, recall);
+    actions.append(prioritize, recall);
+    row.append(content, actions);
     return row;
+  }, (message, row) => {
+    const [prioritize, recall] = row.querySelector('.queued-message-actions').children;
+    const prioritizing = prioritizingMessages.get(id);
+    const resuming = resumingQueues.has(id);
+    prioritize.disabled = Boolean(prioritizing) || resuming || interrupting.has(id) || recalling.has(message.id);
+    prioritize.textContent = prioritizing === message.id ? '发送中…' : '优先发送';
+    recall.disabled = prioritizing === message.id || resuming || recalling.has(message.id);
   });
 }
 
+async function prioritizeMessage(id, message) {
+  if (selected !== id || prioritizingMessages.has(id) || interrupting.has(id) || resumingQueues.has(id) || recalling.has(message.id)) return;
+  prioritizingMessages.set(id, message.id);
+  renderQueue(detailCache?.queued ?? []);
+  setFeedback($('send-status'), '');
+  try {
+    await api(`/api/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(message.id)}/prioritize`, {});
+    interruptedQueues.delete(id);
+    if (selected === id && detailCache) detailCache.queued = (detailCache.queued ?? []).filter(item => item.id !== message.id);
+  } catch (error) {
+    if (selected === id) setFeedback($('send-status'), error.message, true);
+  } finally {
+    prioritizingMessages.delete(id);
+    if (selected === id) {
+      renderQueue(detailCache?.queued ?? []);
+      ++detailVersion;
+      detailPending = false;
+      refreshDetail();
+    }
+  }
+}
+
+function renderQueueResume(queued) {
+  const control = $('resume-queue');
+  const resuming = resumingQueues.has(selected);
+  control.hidden = !interruptedQueues.has(selected) || !queued.length;
+  control.disabled = resuming || interrupting.has(selected) || prioritizingMessages.has(selected) || queued.some(message => recalling.has(message.id));
+  $('resume-queue-label').textContent = resuming ? '正在恢复…' : `恢复发送 · ${queued.length} 条`;
+}
+
+$('resume-queue').addEventListener('click', async () => {
+  const id = selected;
+  const queued = detailCache?.queued ?? [];
+  const [head] = queued;
+  if (!id || !head || !interruptedQueues.has(id) || $('resume-queue').disabled) return;
+  resumingQueues.add(id);
+  renderQueue(queued);
+  setFeedback($('send-status'), '');
+  try {
+    await api(`/api/session/${encodeURIComponent(id)}/resume-queue/${encodeURIComponent(head.id)}`, {});
+    interruptedQueues.delete(id);
+  } catch (error) {
+    if (selected === id) setFeedback($('send-status'), error.message, true);
+  } finally {
+    resumingQueues.delete(id);
+    if (selected === id) {
+      renderQueue(detailCache?.queued ?? []);
+      ++detailVersion;
+      detailPending = false;
+      refreshDetail();
+    }
+  }
+});
+
 async function recallMessage(id, message) {
-  if (recalling.has(message.id)) return;
+  if (recalling.has(message.id) || resumingQueues.has(id) || prioritizingMessages.get(id) === message.id) return;
   recalling.add(message.id);
   if (selected === id) $('send-status').textContent = '';
   renderQueue(detailCache?.queued ?? []);
   try {
-    await api(`/api/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(message.id)}/recall`, {});
+    const restoredMessage = await api(`/api/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(message.id)}/recall`, {});
     // Keep any draft the user has typed while waiting for the cancellation.
     const previous = drafts.get(id);
     const text = previous?.text ? `${previous.text}\n\n${message.text}` : message.text;
@@ -1563,6 +2307,11 @@ async function recallMessage(id, message) {
       for (const id of message.skills) if (!restored.has(id)) restored.set(id, { id, name:id });
       draftSkills.set(id, [...restored.values()]);
     }
+    if (restoredMessage?.images?.length) {
+      const images = restoredMessage.images.map(image => ({ ...image, id:crypto.randomUUID() }));
+      draftImages.set(id, [...(draftImages.get(id) ?? []), ...images]);
+    }
+    renderBoard();
     if (selected === id) {
       setShellMode(false);
       $('draft').focus();
@@ -1585,19 +2334,26 @@ async function recallMessage(id, message) {
 
 $('interrupt').addEventListener('click', async () => {
   const id = selected;
-  if (!id || interrupting.has(id)) return;
+  if (!id || interrupting.has(id) || resumingQueues.has(id) || prioritizingMessages.has(id)) return;
   interrupting.add(id);
   renderBoard();
+  renderQueue(detailCache?.queued ?? []);
   setFeedback($('send-status'), '正在中断…');
   try {
     const result = await api(`/api/session/${encodeURIComponent(id)}/interrupt`, {});
+    if (result.interrupted) interruptedQueues.add(id);
     if (selected === id) $('send-status').textContent = result.interrupted ? '已中断当前轮次。' : '当前没有可中断的运行。';
   } catch (error) {
     if (selected === id) setFeedback($('send-status'), error.message, true);
   } finally {
     interrupting.delete(id);
     renderBoard();
-    if (selected === id) refreshDetail();
+    if (selected === id) {
+      renderQueue(detailCache?.queued ?? []);
+      ++detailVersion;
+      detailPending = false;
+      refreshDetail();
+    }
   }
 });
 
@@ -1622,8 +2378,8 @@ function formCard(form) {
   card.append(node('h3', form.title || '待填写表单'));
   const fields = form.fields ?? [];
   const supported = ['string','number','integer','boolean','multiselect'];
-  if (!fields.length || fields.some(field => !supported.includes(field.type) || field.when?.length || field.custom && field.type === 'multiselect')) {
-    card.append(node('p', '此表单含有条件字段、自定义多选或外部步骤，请在 OpenCode 客户端处理。'));
+  if (!fields.length || fields.some(field => !supported.includes(field.type) || field.when?.length)) {
+    card.append(node('p', '此表单含有樱团暂不支持的字段，请在 OpenCode 客户端处理。'));
     return card;
   }
   const controls = fields.filter(field => !field.hidden).map(field => {
@@ -1636,7 +2392,16 @@ function formCard(form) {
       choice.picker.classList.add('request-choice');
       if (field.description) choice.trigger.before(node('p', field.description, 'muted'));
       card.append(choice.picker);
-      return { field, choice };
+      let custom;
+      if (multiple && field.custom) {
+        const label = node('label', `${field.title || field.key} · 自定义答案（可选，每行一项）`);
+        custom = node('textarea');
+        custom.rows = 2;
+        custom.value = initial.filter(value => !options?.some(option => option.value === value)).join('\n');
+        label.append(custom);
+        card.append(label);
+      }
+      return { field, choice, custom };
     }
     const label = node('label', field.title || field.key);
     if (field.description) label.append(node('p', field.description, 'muted'));
@@ -1665,15 +2430,18 @@ function formCard(form) {
   card.addEventListener('submit', event => {
     event.preventDefault();
     const answer = new Map(fields.filter(field => field.hidden && field.default != null).map(field => [field.key, field.default]));
-    for (const { field, input, choice } of controls) {
+    for (const { field, input, choice, custom } of controls) {
       const value = input?.value ?? choice.values()[0] ?? '';
-      if (choice && field.required && (field.type === 'multiselect' ? !choice.values().length : value === '')) {
-        feedback.textContent = `请选择「${field.title || field.key}」。`;
-        choice.trigger.focus();
+      const multiple = field.type === 'multiselect';
+      const customValues = custom ? custom.value.split('\n').map(value => value.trim()).filter(Boolean) : [];
+      const values = multiple ? [...new Set([...choice.values(), ...customValues])] : [];
+      if (choice && field.required && (multiple ? !values.length : value === '')) {
+        feedback.textContent = `请${custom ? '选择或填写' : '选择'}「${field.title || field.key}」。`;
+        (custom ?? choice.trigger).focus();
         return;
       }
-      if (field.type === 'multiselect') {
-        if (choice.values().length) answer.set(field.key, choice.values());
+      if (multiple) {
+        if (values.length) answer.set(field.key, values);
       } else if (value !== '') {
         answer.set(field.key, field.type === 'boolean' ? value === 'true' : input?.type === 'number' ? Number(value) : value);
       }
@@ -1684,7 +2452,7 @@ function formCard(form) {
 }
 
 async function settle(id, card, feedback, path, body) {
-  const controls = card.querySelectorAll('button, input');
+  const controls = card.querySelectorAll('button, input, textarea');
   for (const control of controls) control.disabled = true;
   setFeedback(feedback, '正在提交…');
   requestsBusy++;
@@ -1713,6 +2481,15 @@ function updateMemoryPreview() {
   $('memory-preview').hidden = shellMode || !selectedMemories.length;
   $('memory-preview-label').textContent = `本轮引用 ${selectedMemories.length} 条记忆（随消息发送）`;
   $('memory-preview-list').replaceChildren(...selectedMemories.map(entry => node('li', entry.text)));
+}
+
+function memoryReferences(entries) {
+  const details = node('details', '', 'message-memories');
+  const list = node('ul');
+  list.append(...entries.map(entry => node('li', typeof entry === 'string' ? entry : entry.text)));
+  const excerpt = (typeof entries[0] === 'string' ? entries[0] : entries[0]?.text)?.replace(/\s+/g, ' ').slice(0, 36);
+  details.append(node('summary', `引用了 ${entries.length} 条记忆${excerpt ? ` · ${excerpt}${excerpt.length === 36 ? '…' : ''}` : ''}`), list);
+  return details;
 }
 
 function renderMemory() {
@@ -1993,7 +2770,80 @@ function setShellMode(enabled) {
   $('send-message').disabled = Boolean(state?.sending);
   $('compose-hint').textContent = shellMode ? 'Enter 运行 · Option+Enter 换行 · Esc 退出 Shell' : 'Enter 发送 · Option+Enter 换行 · @ 补全 Skill · 空框按 ! 进入 Shell';
   updateMemoryPreview();
+  renderImagePreviews();
 }
+
+function renderImagePreviews() {
+  $('image-toggle').hidden = shellMode;
+  const id = selected;
+  const images = shellMode ? [] : draftImages.get(id) ?? [];
+  syncNodes($('image-previews'), images, image => image.id, image => {
+    const preview = node('div', '', 'image-preview');
+    const thumbnail = node('img');
+    thumbnail.src = image.uri;
+    thumbnail.alt = image.name;
+    const name = node('small', image.name);
+    name.title = image.name;
+    const remove = button('×', () => {
+      draftImages.set(id, (draftImages.get(id) ?? []).filter(item => item.id !== image.id));
+      renderImagePreviews();
+      renderBoard();
+    });
+    remove.setAttribute('aria-label', `移除图片：${image.name}`);
+    preview.append(thumbnail, name, remove);
+    return preview;
+  });
+}
+
+async function addImages(files) {
+  const id = selected;
+  if (!id || shellMode || $('compose').hidden || !files.length) return;
+  try {
+    if (files.length > 4 || files.some(file => !imageTypes.has(file.type))) throw Error('请选择 PNG、JPEG、WebP 或 GIF 图片（每条最多 4 张）。');
+    if (files.reduce((sum, file) => sum + file.size, 0) > 7 * 1024 * 1024) throw Error('每条消息的图片总大小不能超过 7 MiB。');
+    const added = await Promise.all(files.map(file => new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve({ id:crypto.randomUUID(), name:file.name || '截图', uri:reader.result });
+      reader.onerror = () => reject(Error('读取图片失败，请重试。'));
+      reader.readAsDataURL(file);
+    })));
+    const images = [...(draftImages.get(id) ?? []), ...added];
+    if (images.length > 4 || images.reduce((sum, image) => sum + image.uri.length, 0) > Math.ceil(7 * 1024 * 1024 / 3) * 4 + 160) {
+      throw Error('每条消息最多附 4 张图片，总计不能超过 7 MiB。');
+    }
+    draftImages.set(id, images);
+    renderBoard();
+    if (selected === id) { renderImagePreviews(); setFeedback($('send-status'), ''); }
+  } catch (error) {
+    if (selected === id) setFeedback($('send-status'), error.message, true);
+  }
+}
+
+$('image-toggle').addEventListener('click', () => $('image-picker').click());
+$('image-picker').addEventListener('change', event => {
+  addImages([...event.target.files]);
+  event.target.value = '';
+});
+$('draft').addEventListener('paste', event => {
+  const images = [...event.clipboardData.files].filter(file => file.type.startsWith('image/'));
+  if (shellMode || !images.length) return;
+  if (!event.clipboardData.getData('text/plain')) event.preventDefault();
+  addImages(images);
+});
+$('compose').addEventListener('dragover', event => {
+  if (shellMode || !event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault();
+  $('compose').classList.add('image-drop');
+});
+$('compose').addEventListener('dragleave', event => {
+  if (!$('compose').contains(event.relatedTarget)) $('compose').classList.remove('image-drop');
+});
+$('compose').addEventListener('drop', event => {
+  $('compose').classList.remove('image-drop');
+  if (!event.dataTransfer.files.length) return;
+  event.preventDefault();
+  addImages([...event.dataTransfer.files]);
+});
 
 $('shell-toggle').addEventListener('click', () => {
   setShellMode(!shellMode);
@@ -2001,10 +2851,12 @@ $('shell-toggle').addEventListener('click', () => {
 });
 
 $('draft').addEventListener('input', event => {
+  const hadDraft = hasSessionDraft(selected);
   const buffer = shellMode ? shellDrafts : drafts;
   const previous = buffer.get(selected);
   const text = $('draft').value;
   if (text !== previous?.text) buffer.set(selected, { text, sending:previous?.sending });
+  if (hadDraft !== hasSessionDraft(selected)) renderBoard();
   if (!shellMode && !event.isComposing) updateSkillMention();
 });
 
@@ -2019,6 +2871,179 @@ $('draft').addEventListener('click', updateSkillMention);
 $('draft').addEventListener('keyup', event => {
   if (!event.isComposing && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) updateSkillMention();
 });
+
+function chatMarkdown(html) {
+  const content = node('div', '', 'markdown');
+  // The Rust renderer escapes raw HTML and sanitizes the resulting markup.
+  content.innerHTML = html;
+  for (const link of content.querySelectorAll('a[href]')) link.target = '_blank';
+  addCodeCopyButtons(content);
+  return content;
+}
+
+const sideChats = new Map();
+const sideChat = $('side-chat');
+const sideDraft = $('side-chat-draft');
+let sideReturnFocus;
+
+function closeSideChat(restoreFocus = true) {
+  if (sideChat.hidden) return;
+  sideChat.hidden = true;
+  $('side-chat-toggle').setAttribute('aria-expanded', 'false');
+  if (restoreFocus) (sideReturnFocus?.isConnected ? sideReturnFocus : $('draft')).focus();
+  sideReturnFocus = null;
+}
+
+function toggleSideChat() {
+  if (!sideChat.hidden) { closeSideChat(); return; }
+  if (!selected || $('compose').hidden) return;
+  if (!sideChats.has(selected)) sideChats.set(selected, { turns:[], draft:'' });
+  closeSkillPicker();
+  sideReturnFocus = document.activeElement;
+  sideChat.hidden = false;
+  $('side-chat-toggle').setAttribute('aria-expanded', 'true');
+  const thread = sideChats.get(selected);
+  sideDraft.value = thread.draft;
+  renderSideChat(thread);
+  clampSideChat();
+  sideDraft.focus();
+}
+
+function renderSideChat(thread) {
+  const history = $('side-chat-history');
+  const message = (author, content, type) => {
+    const article = node('article', '', `message ${type}`);
+    article.append(node('small', author), content);
+    return article;
+  };
+  const ask = question => message('主人', node('p', question), 'user');
+  const rows = thread.turns.flatMap(turn => [ask(turn.question), message('樱团', chatMarkdown(turn.html), 'assistant')]);
+  if (thread.pending) rows.push(ask(thread.pending));
+  if (!rows.length) rows.push(node('small', '基于当前主会话回答。问答只留在这个小窗，刷新页面后清空。', 'muted'));
+  history.replaceChildren(...rows);
+  history.scrollTop = history.scrollHeight;
+  $('side-chat-send').disabled = Boolean(thread.pending);
+  $('side-chat-clear').disabled = Boolean(thread.pending) || !(thread.turns.length || thread.draft || thread.error);
+  setFeedback($('side-chat-status'), thread.pending ? '樱团正在想…' : thread.error ?? '', Boolean(thread.error));
+}
+
+$('side-chat-toggle').addEventListener('click', toggleSideChat);
+$('side-chat-close').addEventListener('click', () => closeSideChat());
+$('side-chat-clear').addEventListener('click', () => {
+  const thread = { turns:[], draft:'' };
+  sideChats.set(selected, thread);
+  sideDraft.value = '';
+  renderSideChat(thread);
+  sideDraft.focus();
+});
+sideDraft.addEventListener('input', () => {
+  const thread = sideChats.get(selected);
+  thread.draft = sideDraft.value;
+  $('side-chat-clear').disabled = Boolean(thread.pending) || !(thread.turns.length || thread.draft || thread.error);
+});
+
+$('side-chat-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const id = selected;
+  const thread = sideChats.get(id);
+  const question = sideDraft.value.trim();
+  if (!thread || !question || thread.pending) return;
+  thread.pending = question;
+  thread.error = '';
+  thread.draft = sideDraft.value = '';
+  renderSideChat(thread);
+  try {
+    const history = thread.turns.slice(-4).map(({ question, text }) => ({ question, answer:[...text].slice(0, 2000).join('') }));
+    const answer = await api(`/api/session/${encodeURIComponent(id)}/side-question`, { question, history }, 125000);
+    thread.turns.push({ question, ...answer });
+  } catch (error) {
+    thread.error = error.message;
+    if (!thread.draft) thread.draft = question;
+  } finally {
+    thread.pending = '';
+    if (selected === id && !sideChat.hidden) {
+      if (sideDraft.value !== thread.draft) sideDraft.value = thread.draft;
+      renderSideChat(thread);
+    }
+  }
+});
+
+function clampSideChat(left = sideChat.offsetLeft, top = sideChat.offsetTop) {
+  if (sideChat.hidden) return;
+  sideChat.style.left = `${Math.max(8, Math.min(left, window.innerWidth - sideChat.offsetWidth - 8))}px`;
+  sideChat.style.top = `${Math.max(8, Math.min(top, window.innerHeight - sideChat.offsetHeight - 8))}px`;
+  sideChat.style.right = sideChat.style.bottom = 'auto';
+}
+window.addEventListener('resize', () => clampSideChat());
+const sideHandle = $('side-chat-title');
+let sideDrag;
+sideHandle.addEventListener('pointerdown', event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  sideDrag = { x:event.clientX - sideChat.offsetLeft, y:event.clientY - sideChat.offsetTop };
+  sideHandle.setPointerCapture(event.pointerId);
+  sideChat.classList.add('dragging');
+  event.preventDefault();
+});
+sideHandle.addEventListener('pointermove', event => {
+  if (sideDrag && sideHandle.hasPointerCapture(event.pointerId)) clampSideChat(event.clientX - sideDrag.x, event.clientY - sideDrag.y);
+});
+sideHandle.addEventListener('lostpointercapture', () => {
+  sideDrag = null;
+  sideChat.classList.remove('dragging');
+});
+
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let lastPetal;
+document.documentElement.addEventListener('pointerleave', () => { lastPetal = null; });
+document.addEventListener('pointermove', event => {
+  if (event.pointerType !== 'mouse' || reducedMotion.matches) return;
+  const { clientX:x, clientY:y, timeStamp:time } = event;
+  if (lastPetal && (time - lastPetal.time < 24 || Math.hypot(x - lastPetal.x, y - lastPetal.y) < 6)) return;
+  lastPetal = { x, y, time };
+
+  const petal = node('span', '', 'cursor-petal');
+  petal.setAttribute('aria-hidden', 'true');
+  petal.style.left = `${x + 4}px`;
+  petal.style.top = `${y + 4}px`;
+  const drift = Math.random() * 36 - 18;
+  const fall = 24 + Math.random() * 22;
+  const spin = drift * 7;
+  const dialog = event.target.closest('dialog[open]');
+  (dialog ?? document.body).append(petal);
+  const duration = 620;
+  const cleanup = setTimeout(() => petal.remove(), duration + 100);
+  petal.animate([
+    { opacity:.85, transform:`rotate(${spin / 3}deg)` },
+    { opacity:.65, transform:`translate(${drift / 3}px, ${fall * .4}px) rotate(${spin / 2}deg)`, offset:.45 },
+    { opacity:0, transform:`translate(${drift}px, ${fall}px) rotate(${spin}deg) scale(.65)` },
+  ], { duration, easing:'ease-out' }).onfinish = () => {
+    clearTimeout(cleanup);
+    petal.remove();
+  };
+}, { passive:true });
+
+function composerEnter(event, submit) {
+  if (event.isComposing || event.keyCode === 229) return;
+  const newlineShortcut = event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
+  const enter = event.key === 'Enter' || (newlineShortcut && (
+    event.code === 'Enter' || event.code === 'NumpadEnter' || event.key === '\n' || event.keyCode === 10
+  ));
+  if (!enter) return;
+  if (newlineShortcut) {
+    event.preventDefault();
+    const draft = event.currentTarget;
+    if (draft.value.length - (draft.selectionEnd - draft.selectionStart) < draft.maxLength) {
+      draft.setRangeText('\n', draft.selectionStart, draft.selectionEnd, 'end');
+      draft.dispatchEvent(new InputEvent('input', { bubbles:true, inputType:'insertLineBreak' }));
+    }
+  } else if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    event.preventDefault();
+    if (!event.repeat) submit(event.currentTarget.value.trim());
+  }
+}
+sideDraft.addEventListener('keydown', event => composerEnter(event, text => {
+  if (text) $('side-chat-form').requestSubmit();
+}));
 
 $('draft').addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return;
@@ -2039,27 +3064,20 @@ $('draft').addEventListener('keydown', event => {
     if (!event.repeat) setShellMode(true);
     return;
   }
-  const newlineShortcut = event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
-  // Modified Return may be reported as a line feed or an unidentified key.
-  const enter = event.key === 'Enter' || (newlineShortcut && (
-    event.code === 'Enter' || event.code === 'NumpadEnter' || event.key === '\n' || event.keyCode === 10
-  ));
-  if (!enter) return;
-  if (newlineShortcut) {
-    event.preventDefault();
-    const draft = event.currentTarget;
-    if (draft.value.length - (draft.selectionEnd - draft.selectionStart) < draft.maxLength) {
-      draft.setRangeText('\n', draft.selectionStart, draft.selectionEnd, 'end');
-      draft.dispatchEvent(new InputEvent('input', { bubbles:true, inputType:'insertLineBreak' }));
-    }
-  } else if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-    event.preventDefault();
-    if (!event.repeat && event.currentTarget.value.trim()) $('compose').requestSubmit();
-  }
+  composerEnter(event, text => {
+    if (text || !shellMode && draftImages.get(selected)?.length) $('compose').requestSubmit();
+  });
 });
 
 document.addEventListener('keydown', event => {
-  if (event.key.toLowerCase() === 'k' && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
+  if ((event.key === ';' || event.code === 'Semicolon') && event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey
+      && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229
+      && !$('compose').hidden && !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    if (!event.repeat) toggleSideChat();
+    return;
+  }
+  if (event.key.toLowerCase() === 'k' && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey
       && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229
       && !$('compose').hidden && !shellMode && !document.querySelector('dialog[open]')) {
     event.preventDefault();
@@ -2068,6 +3086,11 @@ document.addEventListener('keydown', event => {
   }
   if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229
       || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || document.querySelector('dialog[open]')) return;
+  if (!sideChat.hidden) {
+    event.preventDefault();
+    closeSideChat();
+    return;
+  }
   if (skillPicker) {
     event.preventDefault();
     closeSkillPicker();
@@ -2094,11 +3117,16 @@ $('compose').addEventListener('submit', async event => {
   const shell = shellMode;
   const buffer = shell ? shellDrafts : drafts;
   const previous = buffer.get(id);
-  if (!id || !text.trim() || previous?.sending) return;
+  const images = shell ? [] : draftImages.get(id) ?? [];
+  if (!id || (!text.trim() && !images.length) || previous?.sending) return;
+  if (images.length > 4 || images.reduce((sum, image) => sum + image.uri.length, 0) > Math.ceil(7 * 1024 * 1024 / 3) * 4 + 160) {
+    setFeedback($('send-status'), '每条消息最多附 4 张图片，总计不能超过 7 MiB。请先移除多余图片。', true);
+    return;
+  }
   const memories = shell ? [] : selectedMemories;
   const attachments = shell ? [] : draftSkills.get(id) ?? [];
   const skills = attachments.map(skill => skill.id);
-  const attachmentKey = JSON.stringify([memories, skills]);
+  const attachmentKey = JSON.stringify([memories, skills, images.map(image => image.id)]);
   const messageId = previous?.text === text && previous.attachmentKey === attachmentKey && previous.id ? previous.id : `msg_${crypto.randomUUID().replaceAll('-', '')}`;
   const state = { id:messageId, text, sending:true, attachmentKey };
   buffer.set(id, state);
@@ -2107,11 +3135,16 @@ $('compose').addEventListener('submit', async event => {
   closeSkillPicker();
   setFeedback($('send-status'), shell ? '正在提交命令…' : '正在发送…');
   try {
-    await api(`/api/session/${encodeURIComponent(id)}/${shell ? 'shell' : 'message'}`, shell ? { id:messageId, command:text } : { id:messageId, text, memories, skills });
+    await api(`/api/session/${encodeURIComponent(id)}/${shell ? 'shell' : 'message'}`, shell ? { id:messageId, command:text } : { id:messageId, text, memories, skills, images:images.map(({ name, uri }) => ({ name, uri })) });
+    if (!shell) interruptedQueues.delete(id);
     if (buffer.get(id) === state) buffer.delete(id);
     if (!shell && draftSkills.get(id) === attachments) draftSkills.delete(id);
+    if (!shell && images.length) draftImages.set(id, (draftImages.get(id) ?? []).filter(image => !images.includes(image)));
+    renderBoard();
     if (selected === id) {
+      renderQueueResume(detailCache?.queued ?? []);
       renderSkillChips();
+      renderImagePreviews();
       if (!shell && selectedMemories === memories) {
         selectedMemories = [];
         updateMemoryPreview();
@@ -2135,6 +3168,7 @@ async function refresh() {
     const state = await api('/api/status');
     renderResources(state.resources);
     snapshot = state.snapshot;
+    collaborationSummaries = new Map((state.collaboration ?? []).map(task => [task.id, task]));
     inboxUpdates = state.inboxUpdates ?? [];
     inboxWarning = state.inboxWarning ?? '';
     inboxStale = Boolean(state.error || Date.now() - snapshot?.updatedAt > 25000);
@@ -2149,7 +3183,8 @@ async function refresh() {
     if (snapshot) {
       const stale = state.error || Date.now() - snapshot.updatedAt > 25000;
       $('connection').textContent = `${stale ? '快照可能过期' : live ? '活动实时更新' : '快照模式'} · ${time.format(snapshot.updatedAt)}`;
-      if (!selected && rememberedSession && snapshot.agents.some(agent => agent.id === rememberedSession && isRecentSession(agent))) selectSession(rememberedSession);
+      const remembered = !selected && snapshot.agents.find(agent => agent.id === rememberedSession);
+      if (remembered && (isRecentSession(remembered) || pinnedSessions.has(remembered.id) || pinnedSessions.has(collaborationId(remembered.id)))) selectSession(remembered.id);
       else renderBoard();
       refreshDetail();
     }
@@ -2166,10 +3201,12 @@ async function refresh() {
 }
 
 const inboxReadKey = 'opencode-board-inbox-read';
+const inboxPinsKey = 'opencode-board-inbox-pins';
 let inboxUpdates = [];
 let inboxWarning = '';
 let inboxStale = false;
 let inboxRead = loadInboxRead();
+let inboxPins = loadInboxPins();
 
 function loadInboxRead() {
   try {
@@ -2179,10 +3216,21 @@ function loadInboxRead() {
   }
 }
 
+function loadInboxPins() {
+  try {
+    const items = JSON.parse(localStorage.getItem(inboxPinsKey) ?? '[]');
+    return new Map(items.filter(item => typeof item?.id === 'string' && Number.isFinite(item.created))
+      .map(item => [item.id, item]));
+  } catch {
+    return new Map();
+  }
+}
+
 function readInboxUpdates(ids) {
   const stored = loadInboxRead();
   for (const id of ids) inboxRead.add(id);
-  inboxRead = new Set(inboxUpdates.map(item => item.id).filter(id => inboxRead.has(id) || stored.has(id)));
+  const known = new Set([...inboxUpdates.map(item => item.id), ...inboxPins.keys()]);
+  inboxRead = new Set([...known].filter(id => inboxRead.has(id) || stored.has(id)));
   try {
     localStorage.setItem(inboxReadKey, JSON.stringify([...inboxRead]));
   } catch {
@@ -2193,7 +3241,9 @@ function readInboxUpdates(ids) {
 
 function markVisibleInboxUpdatesRead() {
   if (!selected || !detailCache || document.hidden || !document.hasFocus() || document.querySelector('dialog[open]')) return;
-  const unread = inboxUpdates.filter(item => item.sessionId === selected && !inboxRead.has(item.id));
+  const updates = new Map(inboxUpdates.map(item => [item.id, item]));
+  for (const [id, item] of inboxPins) if (!updates.has(id)) updates.set(id, item);
+  const unread = [...updates.values()].filter(item => item.sessionId === selected && !inboxRead.has(item.id));
   if (!unread.length) return;
 
   const history = $('history');
@@ -2210,7 +3260,7 @@ function markVisibleInboxUpdatesRead() {
   }
   // Reaching a turn's outcome also clears older updates in the same conversation.
   let seenThrough = -Infinity;
-  for (const item of inboxUpdates) {
+  for (const item of updates.values()) {
     if (item.sessionId === selected && outcomesOnScreen.has(`${item.created}:${item.outcome}`)) {
       seenThrough = Math.max(seenThrough, item.created);
     }
@@ -2229,7 +3279,9 @@ function renderInbox() {
     }
   }
   pending.sort((a, b) => Number(b.kind === '权限') - Number(a.kind === '权限') || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
-  const unread = inboxUpdates.filter(item => !inboxRead.has(item.id)).length;
+  const pinned = [...inboxPins.values()].reverse();
+  const updates = inboxUpdates.filter(item => !inboxPins.has(item.id) && !inboxRead.has(item.id));
+  const unread = updates.length + pinned.filter(item => !inboxRead.has(item.id)).length;
   $('open-inbox').classList.toggle('has-unread', unread > 0);
   const counts = [pending.length && `${pending.length} 待处理`, unread && `${unread} 未读`].filter(Boolean).join(' · ');
   if ($('inbox-count').textContent !== counts) $('inbox-count').textContent = counts;
@@ -2240,17 +3292,19 @@ function renderInbox() {
     inboxWarning,
   ].filter(Boolean).join(' · ');
   $('inbox-read-all').disabled = !unread;
-  const updates = [...inboxUpdates].reverse().sort((a, b) => b.created - a.created).map(item => {
+  const inboxRow = item => {
     const agent = agents.get(item.sessionId);
-    return { ...item, title:agent?.title ?? item.sessionId, canOpen:agent?.canReply,
-      label:outcomes[item.outcome], kind:item.outcome, unread:!inboxRead.has(item.id) };
-  });
+    return { ...item, title:agent?.title ?? item.title ?? item.sessionId, canOpen:agent?.canReply,
+      label:outcomes[item.outcome], kind:item.outcome, unread:!inboxRead.has(item.id), pinned:inboxPins.has(item.id) };
+  };
   renderInboxList('inbox-pending', pending, snapshot ? '暂时没有待处理的授权或提问。' : '正在读取待处理事项…');
-  renderInboxList('inbox-updates', updates, '暂时没有收到完成或失败的更新。');
+  $('inbox-pinned-section').hidden = !pinned.length;
+  renderInboxList('inbox-pinned', pinned.map(inboxRow), '');
+  renderInboxList('inbox-updates', updates.reverse().sort((a, b) => b.created - a.created).map(inboxRow), '没有未读更新。');
 }
 
 function renderInboxList(id, rows, emptyText) {
-  syncNodes($(id), rows.length ? rows : [{ emptyText }], row => JSON.stringify(row), row => {
+  syncNodes($(id), rows.length || !emptyText ? rows : [{ emptyText }], row => JSON.stringify(row), row => {
     if (row.emptyText) return node('small', row.emptyText);
     const item = button('', () => {
       $('inbox-dialog').close();
@@ -2269,18 +3323,42 @@ function renderInboxList(id, rows, emptyText) {
     if (reason) item.append(node('small', reason, 'error-message'));
     const meta = [row.created != null && historyDate.format(row.created), !row.canOpen && '会话暂不可打开'].filter(Boolean);
     if (meta.length) item.append(node('small', meta.join(' · ')));
-    return item;
+    if (row.created == null) return item;
+    const entry = node('div', '', 'inbox-update-row');
+    const pin = sessionPinButton(() => toggleInboxPin(row));
+    pin.setAttribute('aria-pressed', row.pinned);
+    pin.setAttribute('aria-label', `置顶收件箱消息：${row.title}`);
+    pin.title = row.pinned ? '取消置顶' : '置顶消息';
+    pin.dataset.inboxId = row.id;
+    entry.append(item, pin);
+    return entry;
   });
+}
+
+function toggleInboxPin(row) {
+  if (!inboxPins.delete(row.id)) {
+    const { id, title, sessionId, outcome, created, error } = row;
+    inboxPins.set(id, { id, title, sessionId, outcome, created, error });
+  }
+  try {
+    localStorage.setItem(inboxPinsKey, JSON.stringify([...inboxPins.values()]));
+  } catch {
+    // Keep the pin for this tab when browser storage is unavailable.
+  }
+  renderInbox();
+  const moved = [...$('inbox-dialog').querySelectorAll('[data-inbox-id]')].find(pin => pin.dataset.inboxId === row.id);
+  (moved ?? $('inbox-dialog').querySelector('button')).focus();
 }
 
 $('open-inbox').addEventListener('click', () => {
   $('inbox-dialog').showModal();
   renderInbox();
 });
-$('inbox-read-all').addEventListener('click', () => readInboxUpdates(inboxUpdates.map(item => item.id)));
+$('inbox-read-all').addEventListener('click', () => readInboxUpdates([...inboxUpdates.map(item => item.id), ...inboxPins.keys()]));
 window.addEventListener('storage', event => {
-  if (event.key !== inboxReadKey) return;
+  if (event.key !== null && event.key !== inboxReadKey && event.key !== inboxPinsKey) return;
   inboxRead = loadInboxRead();
+  inboxPins = loadInboxPins();
   renderInbox();
 });
 document.addEventListener('scroll', markVisibleInboxUpdatesRead, { capture:true, passive:true });

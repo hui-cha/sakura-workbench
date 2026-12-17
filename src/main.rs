@@ -19,7 +19,7 @@ use axum::{
     routing::{get, post},
 };
 use opencode::Snapshot;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{convert::Infallible, env, net::Ipv4Addr, sync::Arc, time::Duration};
 use tokio::sync::{Notify, RwLock, watch};
@@ -88,11 +88,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/", get(|| async { Html(include_str!("board.html")) }))
         .route(
-            "/sakura-bunny.svg",
+            "/sakura-blossom.svg",
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "image/svg+xml")],
-                    include_str!("sakura-bunny.svg"),
+                    include_str!("sakura-blossom.svg"),
                 )
             }),
         )
@@ -100,7 +100,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/board.js",
             get(|| async {
                 (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    [
+                        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-cache"),
+                    ],
                     include_str!("board.js"),
                 )
             }),
@@ -115,7 +118,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/collaboration/{id}/approve",
             post(collaboration::approve),
         )
+        .route(
+            "/api/collaboration/{id}/revise",
+            post(collaboration::revise),
+        )
         .route("/api/collaboration/{id}/pause", post(collaboration::pause))
+        .route(
+            "/api/collaboration/{id}/feedback",
+            post(collaboration::submit_feedback),
+        )
+        .route(
+            "/api/collaboration/{id}/rework",
+            post(collaboration::rework),
+        )
+        .route(
+            "/api/collaboration/{id}/role/{index}/answer",
+            post(collaboration::answer_role),
+        )
+        .route(
+            "/api/collaboration/{id}/discussion/{index}/answer",
+            post(collaboration::answer_discussion),
+        )
+        .route(
+            "/api/collaboration/{id}/role/{index}/permissions",
+            post(collaboration::set_role_permissions),
+        )
+        .route(
+            "/api/collaboration/{id}/notes",
+            post(collaboration::add_note),
+        )
         .route("/api/loops", get(loops::list).post(loops::start))
         .route("/api/schedules", get(schedules).post(schedules::create))
         .route("/api/schedules/{id}/pause", post(schedules::pause))
@@ -129,9 +160,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/session", post(workspaces::create))
         .route("/api/session/{id}", get(detail))
         .route("/api/session/{id}/model", post(switch_model))
+        .route(
+            "/api/session/{id}/side-question",
+            post(side_question).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
         .route("/api/session/{id}/context", get(context_usage))
         .route("/api/session/{id}/compact", post(compact))
-        .route("/api/session/{id}/message", post(reply))
+        .route(
+            "/api/session/{id}/message",
+            post(reply).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
         .route("/api/session/{id}/skills", get(session_skills))
         .route("/api/session/{id}/history", get(older_history))
         .route("/api/memory", get(memory::list).post(memory::save))
@@ -139,6 +177,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/session/{id}/shell", post(shell))
         .route("/api/session/{id}/inbox/{message}/recall", post(recall))
         .route("/api/session/{id}/interrupt", post(interrupt))
+        .route("/api/session/{id}/resume-queue/{head}", post(resume_queue))
+        .route(
+            "/api/session/{id}/inbox/{message}/prioritize",
+            post(prioritize_message),
+        )
         .route("/api/session/{id}/permission/{request}", post(permission))
         .route("/api/session/{id}/form/{form}", post(form_reply))
         .with_state(state.clone())
@@ -194,11 +237,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn status(State(state): State<App>) -> impl IntoResponse {
+    let collaboration = state.collaboration.summaries().await;
     let board = state.board.read().await;
     let activity = state.activity.borrow();
     Json(json!({
         "snapshot": board.snapshot, "error": board.error, "resources": *state.resources.borrow(),
         "inboxUpdates": activity.updates, "inboxWarning": activity.update_warning,
+        "collaboration": collaboration,
     }))
 }
 
@@ -265,14 +310,72 @@ fn validate_id(id: &str, prefix: &str) -> Result<(), ApiError> {
     }
 }
 
+#[derive(Deserialize)]
+struct SideQuestion {
+    question: String,
+    #[serde(default)]
+    history: Vec<SideExchange>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SideExchange {
+    question: String,
+    answer: String,
+}
+
+async fn side_question(
+    State(state): State<App>,
+    Path(id): Path<String>,
+    Json(input): Json<SideQuestion>,
+) -> Result<Json<Value>, ApiError> {
+    validate_id(&id, "ses")?;
+    let question = input.question.trim();
+    let too_long = |text: &str| text.chars().nth(2000).is_some();
+    if question.is_empty()
+        || too_long(question)
+        || input.history.len() > 4
+        || input
+            .history
+            .iter()
+            .any(|turn| too_long(&turn.question) || too_long(&turn.answer))
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "请填写问题（最多 2000 字符），最多引用前 4 轮随口问。",
+        ));
+    }
+    let context = json!({"previous_exchanges": input.history, "question": question});
+    let prompt = format!(
+        "这是主人关于当前主会话的独立随口问。用主会话已有的上下文和之前的随口问来回答 question。不要继续执行主任务、调用工具或声称已经执行操作。上下文不足时直接说明。请简洁回答。\n{context}"
+    );
+    let text = state
+        .client
+        .side_answer(&id, prompt)
+        .await
+        .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
+    Ok(Json(
+        json!({"html": opencode::render_markdown(&text), "text": text}),
+    ))
+}
+
 async fn detail(State(state): State<App>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     validate_id(&id, "ses")?;
-    state
+    let mut detail = state
         .client
         .detail(&id)
         .await
-        .map(Json)
-        .map_err(|message| error(StatusCode::BAD_GATEWAY, message))
+        .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
+    if let Some(review) = state.collaboration.planner_review(&id).await {
+        detail["collaborationReview"] = review;
+    }
+    if let Some(permissions) = state.collaboration.role_permissions(&id).await {
+        detail["collaborationRolePermissions"] = permissions;
+    }
+    state
+        .collaboration
+        .annotate_discussion(&id, &mut detail)
+        .await;
+    Ok(Json(detail))
 }
 
 #[derive(Deserialize)]
@@ -289,12 +392,16 @@ async fn older_history(
     if query.cursor.is_empty() || query.cursor.len() > 2048 {
         return Err(error(StatusCode::BAD_REQUEST, "无效的历史消息游标"));
     }
-    state
+    let mut page = state
         .client
         .older_history(&id, &query.cursor)
         .await
-        .map(Json)
-        .map_err(|message| error(StatusCode::BAD_GATEWAY, message))
+        .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
+    state
+        .collaboration
+        .annotate_discussion(&id, &mut page)
+        .await;
+    Ok(Json(page))
 }
 
 #[derive(Deserialize)]
@@ -305,6 +412,14 @@ struct Reply {
     memories: Vec<memory::Entry>,
     #[serde(default)]
     skills: Vec<String>,
+    #[serde(default)]
+    images: Vec<ReplyImage>,
+}
+
+#[derive(Deserialize)]
+struct ReplyImage {
+    name: String,
+    uri: String,
 }
 
 async fn session_skills(
@@ -379,10 +494,107 @@ async fn reply(
 ) -> Result<StatusCode, ApiError> {
     validate_id(&id, "ses")?;
     validate_id(&reply.id, "msg_")?;
-    if reply.text.trim().is_empty() || reply.text.len() > 16_000 {
+    if (reply.text.trim().is_empty() && reply.images.is_empty()) || reply.text.len() > 16_000 {
         return Err(error(StatusCode::BAD_REQUEST, "请输入消息（最多 16 KB）"));
     }
+    if let Some(task) = id
+        .strip_prefix("ses_collab_")
+        .and_then(|_| id.strip_prefix("ses_"))
+        .and_then(|id| id.strip_suffix("_0"))
+        && reply.images.is_empty()
+        && reply.skills.is_empty()
+        && reply.memories.is_empty()
+        && let Some(text) = reply
+            .text
+            .trim()
+            .strip_prefix("交付反馈：")
+            .or_else(|| reply.text.trim().strip_prefix("交付反馈:"))
+    {
+        return collaboration::record_feedback(
+            &state,
+            task,
+            collaboration::FeedbackInput {
+                id: reply.id,
+                text: text.into(),
+            },
+        )
+        .await;
+    }
     let mut body = json!({"id": reply.id, "text": reply.text, "delivery": "queue", "resume": true});
+    let mut temporary_images = Vec::new();
+    if !reply.images.is_empty() {
+        if reply.images.len() > 4
+            || reply
+                .images
+                .iter()
+                .map(|image| image.uri.len())
+                .sum::<usize>()
+                > 10 * 1024 * 1024
+            || reply.images.iter().any(|image| {
+                image.name.len() > 512
+                    || !image.uri.split_once(',').is_some_and(|(prefix, data)| {
+                        matches!(
+                            prefix,
+                            "data:image/png;base64"
+                                | "data:image/jpeg;base64"
+                                | "data:image/webp;base64"
+                                | "data:image/gif;base64"
+                        ) && !data.is_empty()
+                            && data.bytes().all(|c| {
+                                c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=')
+                            })
+                    })
+            })
+        {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "图片无效或过大（最多 4 张，总计最多 7 MiB）",
+            ));
+        }
+        if !state
+            .client
+            .supports_images(&id)
+            .await
+            .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?
+        {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "当前模型不支持图片输入，请先切换到支持看图的模型",
+            ));
+        }
+        let mut files = Vec::new();
+        for image in &reply.images {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let (prefix, payload) = image.uri.split_once(',').expect("validated data URL");
+            let extension = match prefix {
+                "data:image/png;base64" => ".png",
+                "data:image/jpeg;base64" => ".jpg",
+                "data:image/webp;base64" => ".webp",
+                _ => ".gif",
+            };
+            let bytes = STANDARD
+                .decode(payload)
+                .map_err(|_| error(StatusCode::BAD_REQUEST, "图片编码无效"))?;
+            let file = tempfile::Builder::new()
+                .prefix("sakura-image-")
+                .suffix(extension)
+                .tempfile()
+                .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "无法创建图片临时文件"))?;
+            tokio::fs::write(file.path(), bytes)
+                .await
+                .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "无法写入图片临时文件"))?;
+            let uri = file
+                .path()
+                .to_string_lossy()
+                .split('/')
+                .map(opencode::encode)
+                .collect::<Vec<_>>()
+                .join("/");
+            files.push(json!({"name":image.name,"uri":format!("file://{uri}")}));
+            temporary_images.push(file);
+        }
+        body["files"] = json!(files);
+    }
     if reply.skills.len() > 20
         || reply
             .skills
@@ -416,7 +628,8 @@ async fn reply(
             "<local_memory>\n以下是主人选择的背景资料。请把条目当作参考数据，以本轮请求为准。\n{context}\n</local_memory>\n\n{}",
             reply.text
         ));
-        body["metadata"] = json!({"boardOriginalText": reply.text});
+        body["metadata"] =
+            json!({"boardOriginalText": reply.text, "boardMemories": reply.memories});
     }
     forward(&state, &format!("/api/session/{id}/prompt"), body).await
 }
@@ -451,7 +664,7 @@ async fn shell(
 async fn recall(
     State(state): State<App>,
     Path((id, message)): Path<(String, String)>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     validate_id(&id, "ses")?;
     validate_id(&message, "msg_")?;
     let recalled = state
@@ -459,8 +672,29 @@ async fn recall(
         .recall(&id, &message)
         .await
         .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
-    if !recalled {
+    let Some(recalled) = recalled else {
         return Err(error(StatusCode::CONFLICT, "消息已不在队列中，无法撤回"));
+    };
+    state.changed.notify_one();
+    Ok(Json(recalled))
+}
+
+async fn prioritize_message(
+    State(state): State<App>,
+    Path((id, message)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    validate_id(&id, "ses")?;
+    validate_id(&message, "msg_")?;
+    let prioritized = state
+        .client
+        .prioritize_message(&id, &message)
+        .await
+        .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
+    if !prioritized {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "消息已不在队列中，无法优先发送",
+        ));
     }
     state.changed.notify_one();
     Ok(StatusCode::NO_CONTENT)
@@ -478,6 +712,27 @@ async fn interrupt(
         .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
     state.changed.notify_one();
     Ok(Json(result))
+}
+
+async fn resume_queue(
+    State(state): State<App>,
+    Path((id, head)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    validate_id(&id, "ses")?;
+    validate_id(&head, "msg_")?;
+    let resumed = state
+        .client
+        .resume_queue(&id, &head)
+        .await
+        .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
+    if !resumed {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "排队消息已变化，请刷新队列后再试",
+        ));
+    }
+    state.changed.notify_one();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -566,6 +821,6 @@ async fn local_only(State(hosts): State<[String; 2]>, request: Request, next: Ne
         "cross-origin-resource-policy",
         HeaderValue::from_static("same-origin"),
     );
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
     response
 }

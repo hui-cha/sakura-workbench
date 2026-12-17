@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" shape-rendering="crispEdges">
+  <title>像素樱花</title>
+  <path fill="#211a39" d="M3 0h18v2h2v2h1v16h-1v2h-2v2H3v-2H1v-2H0V4h1V2h2z"/>
+  <path fill="#96608f" d="M9 3h2v1h2V3h2v1h1v3h-1v1h-1v1h2V8h1V7h3v1h1v1h1v3h-1v1h-2v1h-2v1h1v1h1v3h-1v1h-4v-1h-1v-3h-2v3h-1v1H6v-1H5v-3h1v-2H4v-1H3v-1H2V9h1V8h1V7h3v1h1v1h2V8H9V7H8V4h1z"/>
+  <path fill="#ffcee8" d="M9 4h6v3h-1v1h-1v1h3V8h4v1h1v3h-1v1h-3v1h-2v1h2v1h1v3h-4v-3h-1v-1h-2v1h-1v3H6v-3h1v-1h1v-1H6v-1H4v-1H3V9h1V8h3v1h4V8h-1V7H9z"/>
+  <path fill="#f7aad2" d="M11 4h2v1h-2zM6 8h1v1H6zM17 8h1v1h-1zM10 10h4v1h1v2h2v1h-3v1h-4v-1H6v-1h3v-2h1zM6 18h3v-1h1v1H9v1H6zM14 17h1v1h1v-1h1v1h1v1h-3v-1h-1z"/>
+  <path fill="#ffdc9d" d="M11 11h2v1h1v1h-1v1h-2v-1h-1v-1h1z"/>
+  <path fill="#ffe4f2" d="M10 5h2v1h-2zM5 9h1v1H5zM18 9h1v1h-1zM12 12h1v1h-1z"/>
+</svg>

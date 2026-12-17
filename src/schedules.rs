@@ -68,7 +68,8 @@ impl Task {
     fn view(&self) -> Value {
         json!({
             "id":self.input.id, "name":self.input.name, "directory":self.input.directory,
-            "trigger":{"type":"local", "cadence":self.input.cadence, "start":self.input.start},
+            "trigger":{"type":"local", "cadence":self.input.cadence, "start":self.input.start,
+                "startAt":local_time(self.input.tz, self.input.start).map(|time| time.timestamp_millis())},
             "tz":self.input.tz, "status":if self.paused { "paused" } else if self.next.is_none() && !self.pending { "done" } else { "active" },
             "running":self.pending, "nextDueAt":self.next.filter(|_| !self.paused).map(|t| t.timestamp_millis()),
             "lastRunAt":self.last.map(|t| t.timestamp_millis()), "lastOutcome":self.outcome,
