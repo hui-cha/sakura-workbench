@@ -427,6 +427,14 @@ pub(crate) fn completed_turn_text(
     messages: &[Value],
     message_id: &str,
 ) -> Result<Option<String>, String> {
+    completed_turn_replies(messages, message_id)
+        .map(|replies| replies.map(|replies| replies.into_iter().next().unwrap_or_default()))
+}
+
+pub(crate) fn completed_turn_replies(
+    messages: &[Value],
+    message_id: &str,
+) -> Result<Option<Vec<String>>, String> {
     let Some(user) = messages
         .iter()
         .position(|message| message["id"] == message_id && message["type"] == "user")
@@ -446,10 +454,10 @@ pub(crate) fn completed_turn_text(
             idle["outcome"].as_str().unwrap_or("未知状态")
         ));
     }
-    let text = turn
+    let replies = turn
         .iter()
         .filter(|message| message["type"] == "assistant")
-        .find_map(|message| {
+        .filter_map(|message| {
             let parts = message["content"].as_array()?;
             let text = parts
                 .iter()
@@ -459,8 +467,8 @@ pub(crate) fn completed_turn_text(
                 .join("\n");
             (!text.trim().is_empty()).then_some(text)
         })
-        .unwrap_or_default();
-    Ok(Some(text))
+        .collect();
+    Ok(Some(replies))
 }
 
 pub(crate) fn json_reply(text: &str) -> &str {

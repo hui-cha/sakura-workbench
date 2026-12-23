@@ -82,6 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         memory: memory::Notebook::new(data_dir()?.join("memory")),
         collaboration: collaboration::Collaboration::open(
             data_dir()?.join(format!("collaboration-{}.json", address.port())),
+            address.port(),
         )
         .await?,
     };
@@ -111,6 +112,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/status", get(status))
         .route("/api/activity", get(live_activity))
         .route(
+            "/api/collaboration/{id}/board",
+            post(collaboration::discussion_board::owner_action),
+        )
+        .route(
+            "/api/collaboration-board/agent",
+            post(collaboration::discussion_board::agent_action),
+        )
+        .route(
             "/api/collaboration",
             get(collaboration::list).post(collaboration::create),
         )
@@ -126,6 +135,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/collaboration/{id}/feedback",
             post(collaboration::submit_feedback),
+        )
+        .route(
+            "/api/collaboration/{id}/board/{post}/follow-up",
+            post(collaboration::arrange_follow_up),
         )
         .route(
             "/api/collaboration/{id}/rework",

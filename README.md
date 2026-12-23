@@ -2,6 +2,8 @@
 
 一个 Rust 本地 Web 工具，用来查看 OpenCode 共享服务里各个 Agent 正在做什么，以及直接回复会话。
 
+这是个人项目，Git 远端仅用于在自己的电脑之间同步工作台代码。开发和提交前请遵循 [仓库规约](AGENTS.md)。
+
 ## 启动
 
 需要 Rust/Cargo 和 `PATH` 中可用的 OpenCode V2 CLI（使用 Rust 1.92 和 OpenCode v2.5.1 验证）。
@@ -16,6 +18,17 @@ cargo run
 ## 看板范围
 
 - 「协作任务」从独立表单创建，可不关联目录，也可关联多个普通目录或 Git 仓库。主 Agent 按目标规划角色、目录和依赖，确认后派工，再由独立会话验收。已有工作区记忆按关联目录带入；任务卡中的共享记录保存在本地 `collaboration-{port}.json`，后续角色会读到，也可指定角色优先接收。未分配目录的角色使用 `collaboration-{port}.work/` 下的任务专用目录。暂停只影响后续派工；返工由用户决定。
+- 每项协作任务有独立讨论板，顶部显示角色进度、依赖与停工原因。主人可「发布并提醒」或「仅发布」；Agent 可用 `request` 请同伴答复，普通进度不主动提醒。指定角色尚未派工时，主 Agent 可先说明现状；已派工角色空闲且无排队消息时，才收到讨论轮次。每板最多 120 条；验收通过 30 天后自动清理，未验收任务的讨论话题 90 天未更新也会清理。任务卡可手动清理留言，验收、阻塞提问和 OpenCode 会话记录独立保留。
+- 「讨论设置」里的「允许 Agent 自动确认约定」按任务保存，默认关闭。开启后，主 Agent 或话题发起的角色可在相关角色明确同意后标记约定，并留下确认人和依据。此设置不改变任务审批或权限。
+
+要让 Agent 在执行中使用讨论板，在 OpenCode V2 的用户插件目录安装随仓库提供的插件（浏览器端讨论板无需插件）：
+
+```sh
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"
+install -m 644 plugins/sakura-discussion-board.mjs "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/sakura-discussion-board.js"
+```
+
+已经打开的 OpenCode 位置可用 `/reload` 重新加载插件。
 - 顶部「收件箱」汇总待授权、待回答的会话，以及最近收到的 100 条本轮完成／失败事件。待处理事项会在 OpenCode 处理后移除；完成／失败记录保存在本机 `inbox-{port}.json`，已读状态保存在当前浏览器。工作台未收到的事件不会补记，断线和休眠本身不会记为失败。
 
 - 「记忆本」把个人和工作区记忆按条保存在 `~/.local/share/opencode-agent-board/memory/`（也支持 `OPENCODE_BOARD_DATA_DIR`）。每个 `mem_*.md` 的文件头是 `---` 包围的 JSON 元数据，下面是 Markdown 正文。聊天中的「引用记忆」只附加到下一条发送的消息；附加内容会进入 OpenCode 会话上下文，删除本地条目不会改写已发消息。

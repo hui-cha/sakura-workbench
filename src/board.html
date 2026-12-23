@@ -36,8 +36,21 @@
     9% { transform:translateY(-2px) scale(1.08); background:#6b365d; box-shadow:0 0 9px #ffadd86b; }
   }
   .stickers { margin-left:auto; width:128px; flex:none; color:var(--pink); }
-  .metrics { display:flex; flex-wrap:wrap; gap:8px 24px; padding:9px 24px; border-bottom:1px solid var(--line); color:var(--dim); font-variant-numeric:tabular-nums; }
-  .metrics strong { color:var(--text); }
+  .metrics { display:flex; flex-wrap:wrap; align-items:center; gap:6px 20px; padding:7px 24px; border-bottom:1px solid var(--line); color:var(--dim); font-variant-numeric:tabular-nums; }
+  .metric-group { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+  .metric-group[hidden],.metric-chip[hidden] { display:none; }
+  .metric-group strong { color:var(--lavender); margin-right:3px; }
+  .metric-chip { display:inline-flex; align-items:baseline; gap:5px; white-space:nowrap; padding:1px 7px; border:1px solid var(--line); border-radius:4px; background:var(--panel); }
+  .metric-chip b { color:var(--accent); }
+  .metric-chip.memory b { color:var(--lavender); }
+  .metric-chip.is-high { color:#ffb1ba; border-color:#ad5668; background:#3c2235; animation:metric-shake 4s ease-in-out infinite; }
+  .metric-chip.is-high b { color:#ffc2ca; }
+  @keyframes metric-shake {
+    0%,10%,100% { transform:none; }
+    2.5%,7.5% { transform:translateX(-2px); }
+    5% { transform:translateX(2px); }
+  }
+  @media (prefers-reduced-motion:reduce) { .metric-chip.is-high { animation:none; } }
   h1,h2,h3,p { margin:0; } h1 { font:700 1.2rem/1.35 ui-monospace,monospace; color:var(--lavender); } h1 .muted { font:500 .85rem/1.45 system-ui,sans-serif; } h2 { font-size:1rem; } h3 { font-size:.9rem; }
   small,.muted { color:var(--dim); }
   input,textarea,select,button { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:7px 10px; }
@@ -51,6 +64,19 @@
   main { display:flex; flex-direction:column; min-height:0; overflow:hidden; padding:12px 0 0; background:linear-gradient(155deg,#231a39,var(--bg) 18rem); }
   .session-controls { flex:none; padding-inline:12px; }
   .session-scroll { flex:1; min-height:0; overflow:auto; padding:2px 12px 12px; }
+  #session-view[hidden],#discussion-view[hidden] { display:none; }
+  .collaboration-discussion-row { --depth:1; }
+  .collaboration-discussion-row > button { grid-column:2; width:100%; color:var(--lavender); text-align:left; }
+  #discussion-view { gap:10px; min-height:0; background:var(--panel); }
+  .discussion-cover { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .discussion-cover-title { display:grid; gap:3px; }
+  .discussion-kicker { color:var(--dim); font-size:.74rem; letter-spacing:.12em; }
+  #discussion-view-title { color:var(--lavender); font-size:1.35rem; }
+  #discussion-view-goal { margin-top:8px; max-width:76ch; overflow-wrap:anywhere; color:var(--dim); }
+  #discussion-view-feedback:empty { display:none; }
+  #discussion-view-content { display:flex; flex:1; min-height:320px; }
+  :is(#session-view,#discussion-view) { scrollbar-gutter:stable; }
+  .collaboration-overview { display:grid; gap:7px; padding:10px; overflow-wrap:anywhere; }
   aside { position:relative; isolation:isolate; display:flex; flex-direction:column; padding:16px clamp(16px,2.5vw,36px); }
   .chat-pattern { position:absolute; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none; }
   aside > :not(.chat-history) { flex-shrink:0; }
@@ -366,6 +392,105 @@
   .collaboration-stage { display:grid; gap:4px; border-top:1px dashed var(--line); padding-top:6px; white-space:pre-wrap; }
   .collaboration-stage button { justify-self:start; }
   .collaboration-stages,.collaboration-notes { display:grid; gap:6px; min-width:0; overflow-wrap:anywhere; }
+  .discussion-board { display:flex; flex:1; flex-direction:column; gap:14px; min-width:0; }
+  .discussion-board-tools,.discussion-editor-actions,.discussion-reply-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 14px; }
+  .discussion-board-tools { align-items:start; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid var(--line); }
+  .discussion-auto-confirm { display:inline-flex; align-items:center; gap:6px; color:var(--lavender); }
+  .discussion-confirmation { margin-top:10px; padding:7px 10px; border:1px solid #46605e; border-radius:5px; background:#252c3b; color:var(--dim); font-size:.9rem; }
+  .discussion-confirmation strong { color:var(--accent); }
+  .discussion-confirmation p { margin-top:3px; }
+  .discussion-retention { max-width:min(100%,350px); margin-inline-start:auto; }
+  .discussion-settings-panel { font-size:.88rem; }
+  .discussion-settings-panel > p { margin-block:6px 14px; color:var(--dim); line-height:1.65; }
+  .discussion-settings-panel h4 { margin:0; }
+  .discussion-retention-policy { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 12px; margin:8px 0 12px; }
+  .discussion-retention-policy dt { color:var(--dim); }
+  .discussion-retention-policy dd { margin:0; }
+  .discussion-timeline { flex:1; min-height:120px; overflow:auto; scrollbar-gutter:stable; }
+  .discussion-overview-panel { display:grid; gap:10px; margin-bottom:16px; padding:12px 14px; border:1px solid var(--line); border-radius:8px; background:#271f39; }
+  .discussion-progress-roles { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr)); gap:8px; padding:0; margin:8px 0 0; list-style:none; }
+  .discussion-progress-roles li { display:flex; align-content:start; flex-wrap:wrap; align-items:center; gap:4px 8px; min-width:0; padding:7px 9px; background:var(--panel); border-radius:4px; overflow-wrap:anywhere; }
+  .discussion-progress-roles strong { font-size:.88rem; }
+  .discussion-progress-roles small { flex-basis:100%; color:var(--dim); }
+  .discussion-progress-roles button { font-size:.78rem; padding:2px 7px; }
+  .discussion-progress-badge { color:var(--dim); font-size:.77rem; }
+  .discussion-progress-badge[data-tone=done] { color:var(--accent); }
+  .discussion-progress-badge[data-tone=blocked] { color:var(--warn); }
+  .discussion-progress-badge[data-tone=running] { color:var(--lavender); }
+  .discussion-reminder { display:inline-flex; align-items:center; gap:5px; min-height:38px; color:var(--dim); font-size:.84rem; }
+  .discussion-reminder input { margin:0; }
+  .discussion-section-heading { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+  .discussion-section-heading h3 { margin:0; font-size:1.02rem; }
+  .discussion-section-heading > small { color:var(--dim); }
+  .discussion-pending { margin-bottom:16px; }
+  .discussion-pending .discussion-section-heading { margin-bottom:8px; }
+  .discussion-pending .discussion-status,.discussion-decision-author { color:var(--warn); }
+  .discussion-pending-list,.discussion-decision-records,.discussion-board-feed { display:grid; gap:12px; }
+  .discussion-decision { display:grid; gap:9px; min-width:0; padding:clamp(12px,2vw,20px); border:1px solid #655174; border-inline-start:3px solid var(--warn); border-radius:8px; background:linear-gradient(125deg,#352743,var(--card) 80%); overflow-wrap:anywhere; }
+  .discussion-decision h4 { margin:0; font-size:1.02rem; font-weight:650; line-height:1.55; white-space:pre-wrap; }
+  .discussion-decision p,.discussion-decision-record p { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .discussion-decision section,.discussion-decision form,.discussion-decision label { min-width:0; }
+  .discussion-decision .collaboration-plan-roles { margin-block:0; }
+  .discussion-disclosure { min-width:0; }
+  .discussion-disclosure > summary { display:flex; align-items:center; gap:9px; width:fit-content; padding:5px 9px; border:1px solid var(--line); border-radius:5px; color:var(--lavender); background:var(--panel); cursor:pointer; list-style:none; font-size:.86rem; }
+  .discussion-disclosure > summary::-webkit-details-marker { display:none; }
+  .discussion-disclosure > summary::before { content:""; flex:none; width:6px; height:6px; border-inline-end:1px solid currentColor; border-block-end:1px solid currentColor; transform:rotate(-45deg); }
+  .discussion-disclosure[open] > summary::before { transform:rotate(45deg); }
+  .discussion-disclosure > summary:hover,.discussion-disclosure[open] > summary { background:#35284a; }
+  .discussion-disclosure-count { color:var(--dim); font-size:.78rem; font-variant-numeric:tabular-nums; }
+  .discussion-disclosure-body { margin-block:8px 0; padding:12px 14px; border:1px solid var(--line); border-radius:6px; background:var(--panel); }
+  .discussion-decision-history { margin-bottom:16px; container-type:inline-size; }
+  .discussion-decision-records { margin-block-start:10px; }
+  .discussion-decision-record { min-width:0; padding:clamp(10px,1.5vw,16px); border:1px solid var(--line); border-radius:8px; background:var(--card); }
+  .discussion-decision-record h4 { margin:0 0 9px; color:var(--lavender); font-size:.93rem; }
+  .discussion-record-columns { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; align-items:start; }
+  @container (min-width:860px) {
+    .discussion-record-columns[data-pair=true] { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  }
+  .discussion-record-block { max-inline-size:calc(68ch + 24px); }
+  @supports (width:1ic) { .discussion-record-block { max-inline-size:calc(42ic + 24px); } }
+  .discussion-record-heading { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+  .discussion-record-heading small { color:var(--dim); }
+  .discussion-record-block p { margin-block:6px 0; }
+  .discussion-prose,#discussion-view-goal,#discussion-workflow-content .collaboration-stage p { max-inline-size:68ch; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.75; }
+  @supports (width:1ic) { .discussion-prose,#discussion-view-goal,#discussion-workflow-content .collaboration-stage p { max-inline-size:42ic; } }
+  .discussion-decision-form { display:grid; justify-items:start; gap:8px; }
+  .discussion-decision-form > label { display:grid; width:100%; gap:4px; color:var(--dim); font-size:.88rem; }
+  .discussion-decision-form textarea { width:100%; resize:vertical; }
+  .discussion-decision-form .feedback:empty { display:none; }
+  .discussion-board-thread { display:grid; gap:12px; border-radius:8px; padding:clamp(12px,2vw,20px); background:var(--card); }
+  :is(.discussion-board-post,.discussion-board-reply,.discussion-record-block) { --author-color:var(--lavender); min-width:0; padding:9px 12px; border-radius:5px; border-inline-start:3px solid var(--author-color); background:color-mix(in srgb,var(--author-color) 5%,var(--panel)); }
+  [data-author-role=owner] { --author-color:#ffacd9; }
+  [data-author-role="0"] { --author-color:#cbb6ff; }
+  [data-author-role="1"] { --author-color:#ffd79e; }
+  [data-author-role="2"] { --author-color:#9ee5d9; }
+  [data-author-role="3"] { --author-color:#a6ceff; }
+  [data-author-role="4"] { --author-color:#ffc1a7; }
+  [data-author-role="5"] { --author-color:#d7eb9f; }
+  [data-author-role="6"] { --author-color:#f2b6ff; }
+  [data-author-role="7"] { --author-color:#f7ed9b; }
+  .discussion-post-meta { display:flex; flex-wrap:wrap; align-items:center; gap:5px 10px; margin-bottom:8px; }
+  .discussion-author { padding:1px 7px; border-radius:4px; color:var(--author-color); background:color-mix(in srgb,var(--author-color) 13%,transparent); overflow-wrap:anywhere; }
+  .discussion-post-meta time,.discussion-replies > small { color:var(--dim); font-size:.8rem; }
+  .discussion-status { border:1px solid var(--line); border-radius:4px; padding:0 6px; color:var(--lavender); }
+  .discussion-status[data-kind=progress],.discussion-status[data-kind=decision] { color:var(--accent); }
+  .discussion-status[data-kind=pending] { color:var(--warn); }
+  .discussion-mentions { display:block; margin-top:6px; color:var(--dim); }
+  .discussion-follow-up,.discussion-follow-up-status { display:block; margin-top:9px; }
+  .discussion-follow-up-status strong { color:var(--accent); }
+  .discussion-replies { display:grid; gap:12px; border-inline-start:2px solid var(--line); padding-inline-start:14px; }
+  .discussion-thread-actions,.discussion-send-tools { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
+  .discussion-editor-actions,.discussion-send-tools { align-items:flex-end; }
+  .discussion-editor-actions > .primary { margin-inline-start:auto; }
+  .discussion-send-tools .choice-picker { position:relative; }
+  .discussion-send-tools .choice-panel { position:absolute; z-index:5; inset-block-end:calc(100% + 4px); inset-inline-start:0; min-width:100%; width:max-content; max-width:min(260px,70vw); }
+  .discussion-thread-actions:empty,.discussion-reply-bar[hidden],.discussion-editor > small:empty { display:none; }
+  .discussion-board-thread p { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; }
+  .discussion-thread-actions button { font-size:.83rem; padding:3px 8px; }
+  .discussion-empty { padding:clamp(18px,4vw,42px); border:1px dashed var(--line); border-radius:8px; color:var(--dim); }
+  .discussion-empty strong { color:var(--lavender); }
+  .discussion-editor { display:grid; gap:8px; border:1px solid var(--line); border-radius:8px; padding:12px; background:var(--card); }
+  .discussion-editor textarea { width:100%; min-height:72px; resize:vertical; }
   .collaboration-notes p { white-space:pre-wrap; overflow-wrap:anywhere; }
   .collaboration-targets { display:flex; gap:8px; flex-wrap:wrap; }
   #open-memory,#use-memory,#image-toggle { --action-ink:#efd9ff; --action-bg:#352748; --action-border:#74598d; --action-hover:#46335e; }
@@ -486,7 +611,7 @@
     #connection { width:100%; }
   }
 </style>
-<script src="/board.js?v=upcoming-schedules" defer></script>
+<script src="/board.js?v=discussion-follow-up" defer></script>
 </head>
 <body>
   <header>
@@ -525,7 +650,21 @@
     </div>
   </header>
   <div id="reply-notices" role="status" aria-live="polite" aria-label="新回复通知"></div>
-  <div id="metrics" class="metrics" aria-label="本机资源"></div>
+  <div id="metrics" class="metrics" aria-label="本机资源">
+    <span id="metrics-loading">正在采样本机 CPU 和内存…</span>
+    <div id="metrics-local" class="metric-group" hidden>
+      <strong>本机</strong>
+      <span id="metric-local-cpu" class="metric-chip" title="整机 CPU 使用率，达到 85% 时提醒">CPU <b></b></span>
+      <span id="metric-local-memory" class="metric-chip memory" title="本机内存使用率，达到 85% 时提醒">内存 <b></b></span>
+    </div>
+    <div id="metrics-service" class="metric-group" hidden>
+      <strong>OpenCode 服务</strong>
+      <span id="metrics-service-unavailable">进程指标不可用</span>
+      <span id="metric-service-cpu" class="metric-chip" title="只统计服务进程；100% 约等于一个核心，也是提醒阈值" hidden>CPU <b></b></span>
+      <span id="metric-service-memory" class="metric-chip memory" title="服务进程的常驻内存，达到本机总内存的 25% 时提醒" hidden>RSS <b></b></span>
+      <small id="metric-service-pid" hidden></small>
+    </div>
+  </div>
   <div class="board-layout">
     <nav aria-label="工作区"><h2 class="workspace-heading"><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-sakura"/></svg>工作区</h2><div id="workspaces"></div></nav>
     <main>
@@ -549,7 +688,7 @@
         </section>
       </div>
     </main>
-    <aside aria-label="会话详情">
+    <aside id="session-view" aria-label="会话详情">
       <svg class="chat-pattern" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
         <defs><pattern id="pixel-wallpaper" width="144" height="120" patternUnits="userSpaceOnUse">
           <use href="#pixel-sakura" x="22" y="14" style="color:#eab0e8;opacity:.14"/>
@@ -560,7 +699,7 @@
       </svg>
       <div id="detail-heading">
         <div class="detail-title-row">
-          <h2 id="detail-title">会话详情</h2>
+          <h2 id="detail-title" tabindex="-1">会话详情</h2>
           <button id="pin-session" class="pin-icon-button" type="button" aria-label="置顶会话" aria-pressed="false" title="置顶会话" hidden><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-pin"/></svg></button>
         </div>
         <div id="chat-presence" role="status" hidden>
@@ -623,6 +762,15 @@
         <p id="send-status" class="feedback" role="status"></p>
       </form>
     </aside>
+    <aside id="discussion-view" aria-labelledby="discussion-view-title" hidden>
+      <div class="discussion-cover">
+        <div class="discussion-cover-title"><span class="discussion-kicker">✦ 协作工作区</span><h2 id="discussion-view-title" tabindex="-1">任务讨论板</h2></div>
+        <button id="back-to-session" type="button">返回会话</button>
+      </div>
+      <p id="discussion-view-feedback" class="feedback" role="status"></p>
+      <div id="discussion-view-content"></div>
+      <details id="discussion-workflow" class="discussion-disclosure" hidden><summary>任务详情</summary><p id="discussion-view-goal" class="discussion-prose"></p><div id="discussion-workflow-content"></div></details>
+    </aside>
   </div>
   <section id="side-chat" role="dialog" aria-labelledby="side-chat-title" hidden>
     <header class="side-chat-heading">
@@ -638,10 +786,12 @@
     </form>
   </section>
   <dialog id="collaboration-dialog" class="board-dialog" aria-labelledby="collaboration-heading">
-    <div class="dialog-heading"><h2 id="collaboration-heading">✦ 跨仓协作</h2><form method="dialog"><button>关闭</button></form></div>
+    <div class="dialog-heading"><h2 id="collaboration-heading">✦ 协作任务</h2><form method="dialog"><button>关闭</button></form></div>
     <p class="feedback" id="collaboration-feedback" role="status"></p>
     <button id="new-collaboration" class="primary" type="button">＋ 新建协作任务</button>
+    <small id="collaboration-range">显示最近 3 天有活动的任务，以及运行中或有待处理会话的任务。</small>
     <div id="collaboration-list"></div>
+    <div class="actions"><button id="toggle-collaboration-history" type="button" aria-controls="collaboration-list" aria-pressed="false" hidden>查看历史任务</button><button id="more-collaboration-history" type="button" hidden>加载更多历史任务</button></div>
   </dialog>
   <dialog id="inbox-dialog" class="board-dialog" aria-labelledby="inbox-heading">
     <div class="dialog-heading"><h2 id="inbox-heading">✦ 等主人 · 收件箱</h2><form method="dialog"><button>关闭</button></form></div>
