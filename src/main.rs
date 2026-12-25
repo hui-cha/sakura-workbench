@@ -5,6 +5,7 @@ mod memory;
 mod opencode;
 mod resources;
 mod schedules;
+mod workspace_files;
 mod workspaces;
 
 use axum::{
@@ -50,9 +51,11 @@ fn data_dir() -> std::io::Result<std::path::PathBuf> {
     std::env::var_os("OPENCODE_BOARD_DATA_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME").map(|home| {
-                std::path::PathBuf::from(home).join(".local/share/opencode-agent-board")
-            })
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|home| {
+                    std::path::PathBuf::from(home).join(".local/share/opencode-agent-board")
+                })
         })
         .ok_or_else(|| std::io::Error::other("找不到工作台数据目录"))
 }
@@ -68,6 +71,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = listener.local_addr()?;
     let host = address.to_string();
     let domain = format!("{LOCAL_DOMAIN}:{}", address.port());
+    let mut allowed_hosts = vec![host.clone(), domain];
+    if let Some(extra) = std::env::var_os("OPENCODE_BOARD_EXTRA_HOST") {
+        let extra = extra
+            .to_string_lossy()
+            .trim()
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_string();
+        if !extra.is_empty() {
+            allowed_hosts.push(format!("{extra}:{}", address.port()));
+            allowed_hosts.push(extra);
+        }
+    }
     let updates_path = data_dir()?.join(format!("inbox-{}.json", address.port()));
     let (events, activity) = watch::channel(activity::Activity::open(&updates_path).await);
     let (samples, resources) = watch::channel(None);
@@ -169,9 +186,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/workspace/directory",
             get(workspaces::browse).post(workspaces::mkdir),
         )
+        .route("/api/workspace/drives", get(workspaces::drives))
         .route("/api/workspace/models", get(workspaces::models))
         .route("/api/session", post(workspaces::create))
         .route("/api/session/{id}", get(detail))
+        .route("/api/session/{id}/file", get(workspace_files::open))
         .route("/api/session/{id}/model", post(switch_model))
         .route(
             "/api/session/{id}/side-question",
@@ -199,10 +218,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/session/{id}/form/{form}", post(form_reply))
         .with_state(state.clone())
         .layer(DefaultBodyLimit::max(48 * 1024))
-        .layer(middleware::from_fn_with_state(
-            [host.clone(), domain],
-            local_only,
-        ));
+        .layer(middleware::from_fn_with_state(allowed_hosts, local_only));
 
     let event_task = tokio::spawn(activity::listen(
         events,
@@ -367,7 +383,7 @@ async fn side_question(
         .await
         .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
     Ok(Json(
-        json!({"html": opencode::render_markdown(&text), "text": text}),
+        json!({"html": opencode::render_markdown(&text, &id, ""), "text": text}),
     ))
 }
 
@@ -596,14 +612,9 @@ async fn reply(
             tokio::fs::write(file.path(), bytes)
                 .await
                 .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "无法写入图片临时文件"))?;
-            let uri = file
-                .path()
-                .to_string_lossy()
-                .split('/')
-                .map(opencode::encode)
-                .collect::<Vec<_>>()
-                .join("/");
-            files.push(json!({"name":image.name,"uri":format!("file://{uri}")}));
+            let uri = url::Url::from_file_path(file.path())
+                .map_err(|()| error(StatusCode::INTERNAL_SERVER_ERROR, "无法生成图片文件地址"))?;
+            files.push(json!({"name":image.name,"uri":uri.as_str()}));
             temporary_images.push(file);
         }
         body["files"] = json!(files);
@@ -809,7 +820,7 @@ async fn forward(state: &App, path: &str, body: Value) -> Result<StatusCode, Api
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn local_only(State(hosts): State<[String; 2]>, request: Request, next: Next) -> Response {
+async fn local_only(State(hosts): State<Vec<String>>, request: Request, next: Next) -> Response {
     let host = request
         .headers()
         .get(header::HOST)

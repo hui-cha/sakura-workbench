@@ -219,6 +219,11 @@
   .remember-message svg { width:14px; height:14px; }
   .remember-message:is(:hover,:focus-visible) { background:#42305d; color:var(--pink); }
   .message.assistant { border-left:3px solid var(--lavender); }
+  .message.activity-message { display:grid; gap:6px; min-width:0; grid-template-columns:minmax(0,1fr); padding:0; border:0; background:none; box-shadow:none; }
+  .activity-message > .message-heading { padding-inline:10px; color:var(--dim); }
+  .activity-message > .message { max-width:100%; margin:0 3px 3px 0; }
+  .activity-message > .chat-tool { margin:0 0 0 10px; padding:4px 0 4px 9px; border:0; border-inline-start:2px solid var(--line); }
+  .message.shell.activity-message { padding-inline:10px; border-inline-start:2px solid var(--line); }
   .message p,.request p { white-space:pre-wrap; margin:4px 0; }
   .markdown { margin-top:6px; }
   .markdown > * { margin:0 0 .7em; }
@@ -227,6 +232,25 @@
   .markdown ul,.markdown ol { padding-inline-start:1.55em; }
   .markdown li + li { margin-top:.3em; }
   .markdown a[href] { color:var(--accent); }
+  .workspace-image-preview { display:block; max-width:100%; max-height:360px; height:auto; margin:.4em 0; border:1px solid var(--line); border-radius:6px; }
+  .chat-tool { display:grid; gap:4px; margin:6px 0 0; padding:7px 0 3px; border-top:1px solid var(--line); color:var(--dim); font-size:.84rem; }
+  .chat-tool-heading { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+  .chat-tool-label { color:var(--lavender); font-weight:650; }
+  .chat-tool-name { color:var(--dim); font-size:.76rem; }
+  .chat-tool-status { display:inline-flex; align-items:center; gap:5px; margin-inline-start:auto; white-space:nowrap; }
+  .chat-tool-status::before { content:''; width:5px; height:5px; border-radius:50%; background:currentColor; }
+  .chat-tool-status[data-status="completed"] { color:var(--accent); }
+  .chat-tool-status:is([data-status="running"],[data-status="streaming"]) { color:var(--warn); }
+  .chat-tool-status[data-status="error"] { color:var(--error-ink); }
+  .chat-tool-target { justify-self:start; min-width:0; max-width:100%; font: .78rem/1.5 ui-monospace,monospace; overflow-wrap:anywhere; }
+  a.chat-tool-target { color:#a8d3ff; text-decoration:none; }
+  a.chat-tool-target:hover { text-decoration:underline; text-underline-offset:3px; }
+  .chat-tool-external { display:inline-block; margin-inline-start:.4em; }
+  .chat-tool-preview { justify-self:start; max-width:100%; border-radius:7px; }
+  .chat-tool .workspace-image-preview { width:auto; max-width:min(100%,260px); max-height:160px; margin:2px 0 0; background:var(--bg); }
+  .chat-tool-preview:hover .workspace-image-preview { border-color:var(--lavender); }
+  .markdown .workspace-image-gallery { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); gap:.75rem; }
+  .markdown .workspace-image-gallery .workspace-image-preview { width:100%; aspect-ratio:16/10; object-fit:contain; background:var(--bg); }
   .markdown code { font: .9em ui-monospace,monospace; background:var(--bg); padding:.12em .3em; border-radius:3px; }
   .markdown pre { max-width:100%; overflow:auto; padding:10px; background:var(--bg); border:1px solid var(--line); }
   .markdown pre code { padding:0; }
@@ -554,6 +578,8 @@
   .picker-row input { flex:1; min-width:0; }
   #folder-list { display:grid; gap:4px; min-height:90px; max-height:22dvh; overflow:auto; }
   #folder-list button { text-align:left; overflow-wrap:anywhere; }
+  #workspace-drives[hidden] { display:none; }
+  #workspace-drives button[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
   #create-dialog select { width:100%; }
   .choice-picker { display:grid; gap:6px; min-width:0; }
   .choice-trigger { display:grid; grid-template-columns:16px minmax(0,1fr) auto; align-items:center; gap:8px; text-align:left; background:#33254d; border-color:#796397; overflow-wrap:anywhere; }
@@ -834,6 +860,7 @@
       <label for="workspace-path">工作区目录</label>
       <div class="picker-row"><input id="workspace-path" placeholder="~/projects 或绝对路径"><button id="go-path" type="button">跳转</button></div>
       <div class="actions"><button id="path-up" type="button">上一级</button><button id="path-home" type="button">主目录</button></div>
+      <div id="workspace-drives" class="actions" role="group" aria-label="切换磁盘" hidden></div>
       <div id="folder-list" aria-label="子目录"></div>
       <div class="picker-row"><input id="folder-name" placeholder="新文件夹名称" aria-label="新文件夹名称"><button id="make-folder" type="button">新建文件夹</button></div>
     </div>

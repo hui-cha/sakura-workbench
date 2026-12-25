@@ -1,6 +1,26 @@
 "use strict";
 
+// 生成 UUID v4；crypto.randomUUID 只在安全上下文（localhost/HTTPS）可用，
+// 通过自定义本地域名访问时回退到 getRandomValues。
+function uuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 const $ = id => document.getElementById(id);
+const windowsPath = path => /^[a-z]:[\\/]|^\\\\/i.test(path);
+const absoluteDirectory = path => Boolean(path && (path.startsWith('/') || windowsPath(path)));
 const chatAuthors = { user: '主人', assistant: '樱团', idle: '状态', shell: 'Shell' };
 const labels = { waiting: '等你处理', running: '运行中', completed: '子 Agent 已完成', error: '本轮失败', cancelled: '本轮已取消', idle: '等你继续', new: '等你开始', unknown: '状态未知' };
 const stages = { model: '等待模型响应', reasoning: '推理中', writing: '生成回复', retry: '等待重试' };
@@ -587,15 +607,16 @@ function renderWorkspaces(dirs, recent) {
     });
     select.className = 'workspace-card';
     select.setAttribute('aria-pressed', selected);
-    const parts = dir?.split('/').filter(Boolean) ?? [];
+    const displayPath = dir && windowsPath(dir) ? dir.replaceAll('\\', '/') : dir;
+    const parts = displayPath?.split('/').filter(Boolean) ?? [];
     select.title = dir ?? '全部工作区';
     const folder = node('span', '', 'workspace-folder');
     folder.setAttribute('aria-hidden', 'true');
     const content = node('span');
     content.append(node('strong', parts.at(-1) ?? select.title, 'workspace-name'));
-    if (dir?.startsWith('/') && parts.length) {
+    if (absoluteDirectory(dir) && parts.length) {
       const parent = parts.slice(0, -1);
-      const prefix = parent.length > 2 ? '…/' : '/';
+      const prefix = parent.length > 2 ? '…/' : (displayPath.match(/^\/{1,2}/)?.[0] ?? '');
       content.append(node('small', prefix + parent.slice(-2).join('/'), 'workspace-path'));
     }
     if (running || waiting) {
@@ -1013,6 +1034,7 @@ async function browseWorkspace(path = '') {
   if (creating) return;
   const version = ++pickerVersion;
   pickerDirectory = null;
+  updateWorkspaceDrive();
   pickerModels = [];
   pickerDefaultModel = null;
   $('reload-models').disabled = true;
@@ -1031,16 +1053,39 @@ async function browseWorkspace(path = '') {
     const data = await api(`/api/workspace/directory?${path ? new URLSearchParams({ directory:path }) : ''}`);
     if (version !== pickerVersion) return;
     pickerDirectory = data;
+    updateWorkspaceDrive();
     $('workspace-path').value = data.directory;
     $('path-up').disabled = !data.parent;
     $('make-folder').disabled = false;
     $('make-session').disabled = false;
-    $('folder-list').replaceChildren(...(data.folders.length ? data.folders.map(name => button(`▸ ${name}`, () => browseWorkspace(`${data.directory.replace(/\/$/, '')}/${name}`))) : [node('small', '没有子目录。')]));
+    const prefix = windowsPath(data.directory)
+      ? `${data.directory.replace(/[\\/]$/, '')}\\`
+      : `${data.directory.replace(/\/$/, '')}/`;
+    $('folder-list').replaceChildren(...(data.folders.length ? data.folders.map(name => button(`▸ ${name}`, () => browseWorkspace(prefix + name))) : [node('small', '没有子目录。')]));
     loadModels(data.directory, version);
   } catch (error) {
     if (version !== pickerVersion) return;
     if (!pickerDirectory) $('folder-list').replaceChildren(node('small', '无法打开此目录。'));
     pickerFeedback(pickerDirectory ? `${error.message}。可使用默认模型。` : error.message);
+  }
+}
+
+function updateWorkspaceDrive() {
+  const drive = pickerDirectory?.directory.slice(0, 2).toUpperCase();
+  for (const option of $('workspace-drives').children) {
+    option.setAttribute('aria-pressed', option.textContent === drive);
+  }
+}
+
+async function loadWorkspaceDrives() {
+  const list = $('workspace-drives');
+  try {
+    const drives = await api('/api/workspace/drives');
+    list.replaceChildren(...drives.map(root => button(root.slice(0, 2), () => browseWorkspace(root))));
+    list.hidden = !drives.length;
+    updateWorkspaceDrive();
+  } catch {
+    // The path field still accepts a drive root when the drive list is unavailable.
   }
 }
 
@@ -1084,10 +1129,11 @@ function openCreateDialog(mode) {
   $('make-session').textContent = { session:'在此目录创建会话', loop:'启动 Loop', schedule:'保存定时任务' }[mode];
   $('folder-name').value = '';
   $('model-search').value = '';
-  const currentDirectory = workspace?.startsWith('/') ? workspace : selectedAgent?.directory ?? '';
-  const start = mode === 'session' ? '~/claude' : currentDirectory;
+  const currentDirectory = absoluteDirectory(workspace) ? workspace : selectedAgent?.directory ?? '';
+  const start = mode === 'session' ? '~' : currentDirectory;
   $('workspace-path').value = start;
   $('create-dialog').showModal();
+  loadWorkspaceDrives();
   browseWorkspace(start);
 }
 const cadenceChoice = makeChoice('重复周期', [
@@ -1180,7 +1226,7 @@ $('make-session').addEventListener('click', async () => {
   }
   const key = JSON.stringify([directory, model, mode, config]);
   const prefix = { session:'ses_', loop:'ses_loop_', schedule:'sched_' }[mode];
-  if (createAttempt?.key !== key) createAttempt = { key, id:`${prefix}${crypto.randomUUID().replaceAll('-', '')}` };
+  if (createAttempt?.key !== key) createAttempt = { key, id:`${prefix}${uuid().replaceAll('-', '')}` };
   creating = true;
   $('close-create').disabled = true;
   $('make-session').disabled = true;
@@ -1256,7 +1302,7 @@ $('create-collaboration-form').addEventListener('submit', async event => {
     directories:$('collaboration-directories').value.split('\n').map(line => line.trim()).filter(Boolean),
   };
   const key = JSON.stringify(input);
-  if (collaborationAttempt?.key !== key) collaborationAttempt = { key, id:`collab_${crypto.randomUUID().replaceAll('-', '')}` };
+  if (collaborationAttempt?.key !== key) collaborationAttempt = { key, id:`collab_${uuid().replaceAll('-', '')}` };
   submit.disabled = $('close-create-collaboration').disabled = true;
   const feedback = $('create-collaboration-feedback');
   setFeedback(feedback, '正在创建…');
@@ -1295,7 +1341,7 @@ function collaborationNotes(input, names) {
       return;
     }
     const key = JSON.stringify([text.value, selected]);
-    if (attempt?.key !== key) attempt = { key, id:`note_${crypto.randomUUID().replaceAll('-', '')}` };
+    if (attempt?.key !== key) attempt = { key, id:`note_${uuid().replaceAll('-', '')}` };
     form.dataset.saving = 'true';
     const sentText = text.value;
     const saved = await collaborationAction(input.id, 'notes', { id:attempt.id, text:sentText, targets:selected }, control);
@@ -1405,7 +1451,7 @@ function renderRoleShell(access) {
       event.preventDefault();
       const value = text.value.trim();
       if (!value || submit.disabled) return;
-      if (attempt?.text !== value) attempt = { text:value, id:`msg_${crypto.randomUUID().replaceAll('-', '')}` };
+      if (attempt?.text !== value) attempt = { text:value, id:`msg_${uuid().replaceAll('-', '')}` };
       submit.disabled = true;
       try {
         await api(`/api/collaboration/${encodeURIComponent(access.id)}/feedback`, attempt);
@@ -2107,7 +2153,7 @@ function discussionFollowUpForm(id, post, round, options) {
     }
     if (submit.disabled) return;
     if (attempt?.owner !== role || attempt?.acceptance !== standard) {
-      attempt = { id:`msg_${crypto.randomUUID().replaceAll('-', '')}`, owner:role, round, acceptance:standard };
+      attempt = { id:`msg_${uuid().replaceAll('-', '')}`, owner:role, round, acceptance:standard };
     }
     await collaborationAction(id, `board/${encodeURIComponent(post.id)}/follow-up`, attempt, submit, feedback);
   });
@@ -2674,12 +2720,15 @@ function renderHistory(warnings, prepending = false) {
       if (!message) return node('small', text);
       const item = node('article', '', `message ${message.type}`);
       item.dataset.messageId = message.id;
+      const hasTools = message.parts.some(part => part.type === 'tool');
+      if (hasTools || message.type === 'shell') item.classList.add('activity-message');
       const author = message.author ?? chatAuthors[message.type];
       const heading = node('div', '', 'message-heading');
       heading.append(node('small', `${author}${message.created ? ` · ${time.format(message.created)}` : ''}`));
       if (message.discussionLabel) heading.append(node('span', `协作讨论 · ${message.discussionLabel}`, 'discussion-badge'));
       item.append(heading);
       const memoryParts = [];
+      let bubble = null;
       for (const part of message.parts) {
         if (part.type === 'text') {
           if (part.text) item.append(node('p', part.text));
@@ -2688,11 +2737,46 @@ function renderHistory(warnings, prepending = false) {
         if (part.type === 'markdown') {
           const content = chatMarkdown(part.html);
           memoryParts.push(part.text ?? content.textContent);
-          item.append(content);
+          if (hasTools && !bubble) {
+            bubble = node('div', '', 'message assistant');
+            item.append(bubble);
+          }
+          (bubble ?? item).append(content);
         }
         if (part.type === 'tool') {
-          const summary = [toolLabel(part.name), part.target, toolStates[part.status] ?? part.status].filter(Boolean).join(' · ');
-          item.append(node('p', summary, 'muted'));
+          bubble = null;
+          const activity = node('div', '', 'chat-tool');
+          const status = toolStates[part.status] ?? part.status;
+          const label = toolLabel(part.name);
+          const heading = node('div', '', 'chat-tool-heading');
+          heading.append(node('strong', label, 'chat-tool-label'));
+          if (part.name && part.name !== label) heading.append(node('code', part.name, 'chat-tool-name'));
+          if (status) {
+            const badge = node('small', status, 'chat-tool-status');
+            badge.dataset.status = part.status;
+            heading.append(badge);
+          }
+          activity.append(heading);
+          if (part.target) {
+            const target = node(part.href ? 'a' : 'code', part.target, 'chat-tool-target');
+            if (part.href) {
+              target.href = part.href;
+              target.target = '_blank';
+              target.rel = 'noopener noreferrer';
+              const external = node('span', '↗', 'chat-tool-external');
+              external.setAttribute('aria-hidden', 'true');
+              target.append(external);
+            }
+            activity.append(target);
+            if (part.href) {
+              const preview = target.cloneNode(false);
+              preview.className = 'chat-tool-preview';
+              preview.setAttribute('aria-label', `打开原图：${part.target}`);
+              addWorkspaceImagePreview(target, preview, true);
+              if (preview.hasChildNodes()) activity.append(preview);
+            }
+          }
+          item.append(activity);
         }
         if (part.type === 'outcome') {
           const failed = part.outcome === 'failed';
@@ -2805,7 +2889,7 @@ $('compact').addEventListener('click', async () => {
   $('compact-feedback').textContent = '正在提交压缩请求…';
   renderContext();
   try {
-    await api(`/api/session/${encodeURIComponent(id)}/compact`, { id:`msg_${crypto.randomUUID().replaceAll('-', '')}` });
+    await api(`/api/session/${encodeURIComponent(id)}/compact`, { id:`msg_${uuid().replaceAll('-', '')}` });
     pending.submitted = true;
     pending.until = performance.now() + 20000;
     if (selected === id) {
@@ -2924,7 +3008,7 @@ async function recallMessage(id, message) {
       draftSkills.set(id, [...restored.values()]);
     }
     if (restoredMessage?.images?.length) {
-      const images = restoredMessage.images.map(image => ({ ...image, id:crypto.randomUUID() }));
+      const images = restoredMessage.images.map(image => ({ ...image, id:uuid() }));
       draftImages.set(id, [...(draftImages.get(id) ?? []), ...images]);
     }
     renderBoard();
@@ -3177,7 +3261,7 @@ async function openMemory(mode, text = '') {
   if (memoryBusy) return;
   const version = ++memoryVersion;
   memoryMode = mode;
-  memoryWorkspace = selectedAgent?.directory ?? (workspace?.startsWith('/') ? workspace : null);
+  memoryWorkspace = selectedAgent?.directory ?? (absoluteDirectory(workspace) ? workspace : null);
   memoryChecks = new Set(selectedMemories.map(entry => entry.id));
   $('memory-editor').hidden = true;
   $('apply-memory').hidden = true;
@@ -3231,7 +3315,7 @@ $('memory-editor').addEventListener('submit', async event => {
   const directory = $('memory-workspace').checked ? entry?.workspace ?? memoryWorkspace : null;
   memoryBusy = true;
   try {
-    const saved = await api('/api/memory', { id:entry?.id ?? `mem_${crypto.randomUUID().replaceAll('-', '')}`, text, workspace:directory, updatedAt:entry?.updatedAt });
+    const saved = await api('/api/memory', { id:entry?.id ?? `mem_${uuid().replaceAll('-', '')}`, text, workspace:directory, updatedAt:entry?.updatedAt });
     memoryEntries = [saved, ...memoryEntries.filter(item => item.id !== saved.id)];
     selectedMemories = selectedMemories.filter(item => item.id !== saved.id);
     updateMemoryPreview();
@@ -3419,7 +3503,7 @@ async function addImages(files) {
     if (files.reduce((sum, file) => sum + file.size, 0) > 7 * 1024 * 1024) throw Error('每条消息的图片总大小不能超过 7 MiB。');
     const added = await Promise.all(files.map(file => new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => resolve({ id:crypto.randomUUID(), name:file.name || '截图', uri:reader.result });
+      reader.onload = () => resolve({ id:uuid(), name:file.name || '截图', uri:reader.result });
       reader.onerror = () => reject(Error('读取图片失败，请重试。'));
       reader.readAsDataURL(file);
     })));
@@ -3492,9 +3576,40 @@ function chatMarkdown(html) {
   const content = node('div', '', 'markdown');
   // The Rust renderer escapes raw HTML and sanitizes the resulting markup.
   content.innerHTML = html;
-  for (const link of content.querySelectorAll('a[href]')) link.target = '_blank';
+  const tablePreviews = new Map();
+  for (const link of content.querySelectorAll('a[href]')) {
+    link.target = '_blank';
+    const href = link.getAttribute('href');
+    if (!/^\/api\/session\/[\w-]+\/file\?path=/.test(href)) continue;
+    const path = new URL(link.href).searchParams.get('path');
+    if (!/\.(png|jpe?g|webp|gif|bmp)$/i.test(path ?? '')) continue;
+    const table = link.closest('table');
+    let previewLink = link;
+    if (table) {
+      if (!tablePreviews.has(table)) {
+        const gallery = node('div', '', 'workspace-image-gallery');
+        table.after(gallery);
+        tablePreviews.set(table, gallery);
+      }
+      previewLink = link.cloneNode(true);
+      tablePreviews.get(table).append(previewLink);
+    }
+    addWorkspaceImagePreview(link, previewLink, Boolean(table));
+  }
   addCodeCopyButtons(content);
   return content;
+}
+
+function addWorkspaceImagePreview(link, previewLink, removeLinkOnError = false) {
+  const path = new URL(link.href).searchParams.get('path');
+  if (!/\.(png|jpe?g|webp|gif|bmp)$/i.test(path ?? '')) return;
+  const preview = node('img', '', 'workspace-image-preview');
+  preview.alt = '';
+  preview.loading = 'lazy';
+  preview.decoding = 'async';
+  preview.addEventListener('error', () => (removeLinkOnError ? previewLink : preview).remove(), { once:true });
+  preview.src = link.href;
+  previewLink.append(preview);
 }
 
 const sideChats = new Map();
@@ -3744,7 +3859,7 @@ $('compose').addEventListener('submit', async event => {
   const attachments = shell ? [] : draftSkills.get(id) ?? [];
   const skills = attachments.map(skill => skill.id);
   const attachmentKey = JSON.stringify([memories, skills, images.map(image => image.id)]);
-  const messageId = previous?.text === text && previous.attachmentKey === attachmentKey && previous.id ? previous.id : `msg_${crypto.randomUUID().replaceAll('-', '')}`;
+  const messageId = previous?.text === text && previous.attachmentKey === attachmentKey && previous.id ? previous.id : `msg_${uuid().replaceAll('-', '')}`;
   const state = { id:messageId, text, sending:true, attachmentKey };
   buffer.set(id, state);
   const send = $('send-message');

@@ -111,12 +111,15 @@ impl Notebook {
         #[cfg(unix)]
         options.mode(0o600);
         let mut file = options.open(&temporary).await?;
-        let result = async {
+        let result = async move {
             file.write_all(content.as_bytes()).await?;
-            file.sync_all().await?;
-            fs::rename(&temporary, path).await
+            file.sync_all().await
         }
         .await;
+        let result = match result {
+            Ok(()) => fs::rename(&temporary, path).await,
+            Err(cause) => Err(cause),
+        };
         if result.is_err() {
             let _ = fs::remove_file(temporary).await;
         }

@@ -73,7 +73,7 @@ struct MessageCursor {
 }
 
 impl MessagePage {
-    fn display(self) -> Value {
+    fn display(self, session: &str) -> Value {
         // OpenCode also returns a cursor on partial pages.
         let older = self
             .cursor
@@ -85,7 +85,12 @@ impl MessagePage {
             .rev()
             .map(|message| &message["id"])
             .collect();
-        let messages: Vec<_> = self.data.iter().rev().filter_map(display_message).collect();
+        let messages: Vec<_> = self
+            .data
+            .iter()
+            .rev()
+            .filter_map(|message| display_message(message, session))
+            .collect();
         json!({"messages": messages, "messageIds": ids, "olderCursor": older})
     }
 }
@@ -533,7 +538,7 @@ impl Client {
                      "images":image_names(payload), "memories":payload["metadata"]["boardMemories"]}))
             })
             .collect();
-        let mut detail = messages.display();
+        let mut detail = messages.display(id);
         detail["permissions"] = json!(permissions);
         detail["forms"] = json!(forms);
         detail["queued"] = json!(queued);
@@ -547,7 +552,12 @@ impl Client {
             "/api/session/{id}/message?limit={MESSAGE_PAGE_SIZE}&cursor={}",
             encode(cursor)
         );
-        Ok(self.get::<MessagePage>(&path).await?.display())
+        Ok(self.get::<MessagePage>(&path).await?.display(id))
+    }
+
+    pub(crate) async fn session_directory(&self, id: &str) -> Result<String, String> {
+        let session: Data<Session> = self.get(&format!("/api/session/{id}")).await?;
+        Ok(session.data.location.directory)
     }
 
     async fn attention(&self, directory: &str) -> Attention {
@@ -654,7 +664,7 @@ impl Client {
                                         Some("running" | "streaming")
                                     )
                             })
-                            .map(display_tool)
+                            .map(|tool| display_tool(tool, &id))
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
@@ -890,7 +900,7 @@ fn image_names(message: &Value) -> Vec<&str> {
         .collect()
 }
 
-fn display_message(message: &Value) -> Option<Value> {
+fn display_message(message: &Value, session: &str) -> Option<Value> {
     let kind = message["type"].as_str()?;
     let mut parts = Vec::new();
     match kind {
@@ -914,10 +924,10 @@ fn display_message(message: &Value) -> Option<Value> {
                 match part["type"].as_str() {
                     Some("text") => {
                         if let Some(text) = part["text"].as_str() {
-                            parts.push(json!({"type": "markdown", "html": render_markdown(text), "text": text}));
+                            parts.push(json!({"type": "markdown", "html": render_markdown(text, session, ""), "text": text}));
                         }
                     }
-                    Some("tool") => parts.push(display_tool(part)),
+                    Some("tool") => parts.push(display_tool(part, session)),
                     _ => {}
                 }
             }
@@ -933,35 +943,56 @@ fn display_message(message: &Value) -> Option<Value> {
 fn failed_turn_history_displays_structured_reason() {
     let message = display_message(&json!({"type":"idle", "outcome":"failed", "error":{
         "type":"ProviderError", "status":503, "message":"Unavailable", "response":{"body":"raw response"}
-    }})).unwrap();
+    }}), "ses_example").unwrap();
     assert_eq!(
         message["parts"][0]["error"],
         json!({"type":"ProviderError", "status":503, "message":"Unavailable"})
     );
 }
 
-pub(crate) fn render_markdown(text: &str) -> String {
-    use pulldown_cmark::{Event, Options, Parser, html};
+pub(crate) fn render_markdown(text: &str, session: &str, directory: &str) -> String {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let events = Parser::new_ext(text, options).map(|event| match event {
         Event::Html(source) | Event::InlineHtml(source) => Event::Text(source),
+        Event::Start(Tag::Image {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => Event::Start(Tag::Link {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }),
+        Event::End(TagEnd::Image) => Event::End(TagEnd::Link),
         event => event,
     });
     let mut rendered = String::new();
     html::push_html(&mut rendered, events);
     ammonia::Builder::default()
         .rm_tags(&["img"])
-        .url_relative(ammonia::UrlRelative::Deny)
+        .url_relative(ammonia::UrlRelative::Custom(Box::new(
+            crate::workspace_files::Links { session, directory },
+        )))
         .clean(&rendered)
         .to_string()
 }
 
-fn display_tool(tool: &Value) -> Value {
+fn display_tool(tool: &Value, session: &str) -> Value {
     let input = &tool["state"]["input"];
-    let target = ["filePath", "file_path", "path", "pattern", "description"]
+    let name = tool["name"].as_str().unwrap_or_default();
+    let file = ["filePath", "file_path", "path"]
         .into_iter()
-        .find_map(|key| input[key].as_str())
+        .find_map(|key| input[key].as_str());
+    let target = file
+        .or_else(|| {
+            ["pattern", "description"]
+                .into_iter()
+                .find_map(|key| input[key].as_str())
+        })
         .or_else(|| {
             input["patchText"].as_str().and_then(|patch| {
                 patch.lines().find_map(|line| {
@@ -972,7 +1003,17 @@ fn display_tool(tool: &Value) -> Value {
             })
         })
         .map(|text| text.chars().take(160).collect::<String>());
-    json!({"type": "tool", "name": tool["name"], "status": tool["state"]["status"], "target": target})
+    let href = file
+        .filter(|path| {
+            !matches!(name, "glob" | "grep" | "search" | "ls" | "list")
+                && path.rsplit(['/', '\\']).next().is_some_and(|name| {
+                    std::path::Path::new(name)
+                        .extension()
+                        .is_some_and(|ext| !ext.is_empty())
+                })
+        })
+        .and_then(|path| crate::workspace_files::file_link(session, path));
+    json!({"type": "tool", "name": tool["name"], "status": tool["state"]["status"], "target": target, "href": href})
 }
 
 #[cfg(test)]
@@ -980,9 +1021,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tool_file_links_use_the_full_path_and_skip_search_patterns() {
+        let target = format!("docs/{}/image #1.png", "example".repeat(30));
+        let tool = json!({"name":"read", "state":{"status":"completed", "input":{"path":target}}});
+        let display = display_tool(&tool, "ses_example");
+        assert_eq!(display["target"].as_str().unwrap().chars().count(), 160);
+        assert_eq!(
+            display["href"],
+            format!("/api/session/ses_example/file?path={}", encode(&target))
+        );
+        let search =
+            json!({"name":"grep", "state":{"input":{"path":"docs/guide.md", "pattern":"sample"}}});
+        assert!(display_tool(&search, "ses_example")["href"].is_null());
+    }
+
+    #[test]
     fn renders_agent_markdown_and_filters_active_content() {
         let html = render_markdown(
-            "1. **环境门禁**  \n   用 `git blame` 查看。\n2. 第二项\n\n```sh\ngit status\n```\n\n[官网](https://opencode.ai/) [危险链接](javascript:alert%281%29) <script>alert(1)</script> ![图](https://example.com/image.png)",
+            "1. **环境门禁**  \n   用 `git blame` 查看。\n2. 第二项\n\n```sh\ngit status\n```\n\n[官网](https://opencode.ai/) [危险链接](javascript:alert%281%29) <script>alert(1)</script> ![图](https://example.com/image.png) [文件](../assets/my%20image.png) [内部接口](/api/status) [文档](guide.md) ![截图](assets/screen.png)",
+            "ses_example",
+            "docs",
         );
         for snippet in [
             "<ol>",
@@ -991,11 +1049,20 @@ mod tests {
             "<code>git blame</code>",
             "<pre><code",
             "href=\"https://opencode.ai/\"",
+            "href=\"https://example.com/image.png\"",
+            "href=\"/api/session/ses_example/file?path=docs%2F..%2Fassets%2Fmy%20image.png\"",
+            "href=\"/api/session/ses_example/file?path=docs%2Fguide.md\"",
+            "href=\"/api/session/ses_example/file?path=docs%2Fassets%2Fscreen.png\"",
             "&lt;script&gt;",
         ] {
             assert!(html.contains(snippet), "missing {snippet} in {html}");
         }
-        for snippet in ["href=\"javascript:", "<script>", "<img"] {
+        for snippet in [
+            "href=\"javascript:",
+            "href=\"/api/status",
+            "<script>",
+            "<img",
+        ] {
             assert!(!html.contains(snippet), "unexpected {snippet} in {html}");
         }
     }

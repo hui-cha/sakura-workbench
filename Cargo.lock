@@ -640,6 +640,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "getrandom",
+ "percent-encoding",
  "pulldown-cmark",
  "serde",
  "serde_json",
@@ -647,6 +648,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
+ "url",
+ "windows-sys",
 ]
 
 [[package]]

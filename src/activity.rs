@@ -233,6 +233,7 @@ async fn save_updates(path: &Path, updates: &VecDeque<ExecutionNotice>) -> io::R
     let mut file = options.open(&temporary).await?;
     file.write_all(&serde_json::to_vec(updates)?).await?;
     file.sync_all().await?;
+    drop(file);
     tokio::fs::rename(temporary, path).await
 }
 

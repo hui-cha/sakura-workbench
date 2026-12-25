@@ -23,12 +23,19 @@ pub struct DirectoryQuery {
 pub(crate) async fn directory(value: Option<&str>) -> Result<PathBuf, ApiError> {
     let home = || {
         env::var_os("HOME")
+            .or_else(|| env::var_os("USERPROFILE"))
             .map(PathBuf::from)
             .ok_or_else(|| error(StatusCode::BAD_REQUEST, "找不到主目录，请输入绝对路径"))
     };
     let path = match value {
         None | Some("~") => home()?,
-        Some(path) => match path.strip_prefix("~/") {
+        Some(path) => match path.strip_prefix("~/").or_else(|| {
+            if cfg!(windows) {
+                path.strip_prefix(r"~\")
+            } else {
+                None
+            }
+        }) {
             Some(rest) => home()?.join(rest),
             None => PathBuf::from(path),
         },
@@ -43,7 +50,27 @@ pub(crate) async fn directory(value: Option<&str>) -> Result<PathBuf, ApiError> 
     if !tokio::fs::metadata(&path).await.map_err(fs_error)?.is_dir() || path.to_str().is_none() {
         return Err(error(StatusCode::BAD_REQUEST, "请选择可读取的目录"));
     }
+    #[cfg(windows)]
+    let path = strip_verbatim_prefix(path);
     Ok(path)
+}
+
+/// Convert drive and UNC paths to the usual Windows spelling for OpenCode and the UI.
+#[cfg(windows)]
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    use std::path::Prefix;
+
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return path;
+    };
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    match prefix.kind() {
+        Prefix::VerbatimDisk(_) => PathBuf::from(&text[4..]),
+        Prefix::VerbatimUNC(..) => PathBuf::from(format!(r"\\{}", &text[8..])),
+        _ => path,
+    }
 }
 
 fn fs_error(err: io::Error) -> ApiError {
@@ -57,6 +84,13 @@ fn fs_error(err: io::Error) -> ApiError {
 }
 
 pub async fn browse(Query(query): Query<DirectoryQuery>) -> Result<Json<Value>, ApiError> {
+    #[cfg(windows)]
+    let query = DirectoryQuery {
+        directory: query.directory.map(|path| match path.as_bytes() {
+            [letter, b':'] if letter.is_ascii_alphabetic() => format!("{path}\\"),
+            _ => path,
+        }),
+    };
     let path = directory(query.directory.as_deref()).await?;
     let mut entries = tokio::fs::read_dir(&path).await.map_err(fs_error)?;
     let mut folders = Vec::new();
@@ -81,6 +115,24 @@ pub async fn browse(Query(query): Query<DirectoryQuery>) -> Result<Json<Value>, 
     Ok(Json(
         json!({"directory":path, "parent":path.parent(), "folders":folders}),
     ))
+}
+
+pub async fn drives() -> Json<Vec<String>> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+
+        // SAFETY: GetLogicalDrives takes no arguments and returns a bitmask by value.
+        let mask = unsafe { GetLogicalDrives() };
+        return Json(
+            (b'A'..=b'Z')
+                .filter(|letter| mask & (1 << (letter - b'A')) != 0)
+                .map(|letter| format!("{}:\\", char::from(letter)))
+                .collect(),
+        );
+    }
+    #[cfg(not(windows))]
+    Json(Vec::new())
 }
 
 #[derive(Deserialize)]

@@ -106,6 +106,7 @@ impl Schedules {
         use tokio::io::AsyncWriteExt;
         file.write_all(&serde_json::to_vec(tasks)?).await?;
         file.sync_all().await?;
+        drop(file);
         tokio::fs::rename(temporary, &self.path).await
     }
 
