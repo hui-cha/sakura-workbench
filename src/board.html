@@ -15,6 +15,15 @@
   #connection { text-align:right; }
   .header-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:6px 12px; }
   .header-actions > button { white-space:nowrap; }
+  #sound-picker { position:relative; }
+  #board-sound { grid-template-columns:auto auto; white-space:nowrap; }
+  #sound-options { position:absolute; z-index:6; inset-block-start:calc(100% + 4px); inset-inline-end:0; box-sizing:border-box; width:min(224px,calc(100vw - 24px)); }
+  #sound-options .choice-option::after { content:'✓' / ''; visibility:hidden; }
+  #sound-options .choice-option[aria-pressed=true]::after { visibility:visible; }
+  .sound-volume { display:grid; grid-template-columns:1fr auto; gap:2px 8px; margin:4px; padding:7px 4px 0; border-top:1px solid var(--line); color:var(--dim); font-size:.85rem; }
+  .sound-volume output { font-variant-numeric:tabular-nums; }
+  .sound-volume input { grid-column:1 / -1; box-sizing:border-box; width:100%; min-width:0; margin:0; padding:0; border:0; background:transparent; cursor:pointer; }
+  @media(max-width:760px) { #sound-options { inset-inline-start:0; inset-inline-end:auto; } }
   #inbox-count:not(:empty) { margin-left:5px; padding:1px 6px; color:var(--pink); background:#3e244a; border-radius:3px; }
   .inbox-star { display:inline-block; }
   #open-inbox.has-unread { --unread-cycle:3.6s; animation:unread-shake var(--unread-cycle) ease-in-out infinite; }
@@ -672,6 +681,21 @@
       <button id="open-loops" type="button" aria-haspopup="dialog">↻ 任务调度</button>
       <button id="open-memory" class="session-action" type="button" aria-haspopup="dialog"><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-bookmark"/></svg>记忆本</button>
       <button id="open-inbox" type="button" aria-haspopup="dialog"><span class="inbox-star" aria-hidden="true">✦</span> 收件箱<span id="inbox-count" role="status"></span></button>
+      <div id="sound-picker" class="choice-picker">
+        <button id="board-sound" class="choice-trigger" type="button" aria-expanded="false" aria-controls="sound-options">♫ 音效 <span class="choice-chevron" aria-hidden="true">▾</span></button>
+        <div id="sound-options" class="choice-panel" hidden>
+          <div class="choice-options" role="group" aria-label="8-bit 音效">
+            <button class="choice-option" type="button" data-sound="sent" aria-pressed="false">发送成功</button>
+            <button class="choice-option" type="button" data-sound="reply" aria-pressed="false">收到新回复</button>
+            <button class="choice-option" type="button" data-sound="failed" aria-pressed="false">发送失败</button>
+            <button class="choice-option" type="button" data-sound="working" aria-pressed="false">运行卡片抖动</button>
+          </div>
+          <div class="sound-volume">
+            <label for="sound-volume">音量</label><output id="sound-volume-value" for="sound-volume">80%</output>
+            <input id="sound-volume" type="range" min="0" max="100" value="80">
+          </div>
+        </div>
+      </div>
       <small id="connection">正在连接…</small>
     </div>
   </header>
@@ -726,6 +750,7 @@
       <div id="detail-heading">
         <div class="detail-title-row">
           <h2 id="detail-title" tabindex="-1">会话详情</h2>
+          <button id="rename-session" class="session-action" type="button" aria-haspopup="dialog" hidden>改名</button>
           <button id="pin-session" class="pin-icon-button" type="button" aria-label="置顶会话" aria-pressed="false" title="置顶会话" hidden><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-pin"/></svg></button>
         </div>
         <div id="chat-presence" role="status" hidden>
@@ -853,6 +878,15 @@
       <div class="actions"><button class="primary" type="submit">保存记忆</button><button id="cancel-memory-edit" type="button">取消编辑</button></div>
     </form>
     <p id="memory-feedback" class="feedback" role="status"></p>
+  </dialog>
+  <dialog id="rename-dialog" class="board-dialog" aria-labelledby="rename-heading">
+    <form id="rename-form" class="picker">
+      <h2 id="rename-heading">修改会话标题</h2>
+      <label for="rename-title">新标题</label>
+      <input id="rename-title" required autocomplete="off">
+      <p id="rename-feedback" class="feedback" role="status"></p>
+      <div class="actions"><button id="rename-save" class="primary" type="submit">保存</button><button id="rename-cancel" type="button">取消</button></div>
+    </form>
   </dialog>
   <dialog id="create-dialog" class="board-dialog" aria-labelledby="create-heading">
     <div class="dialog-heading"><h2 id="create-heading">✦ 新建会话</h2><button id="close-create" type="button">关闭</button></div>

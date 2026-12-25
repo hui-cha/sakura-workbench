@@ -19,6 +19,75 @@ function uuid() {
 }
 
 const $ = id => document.getElementById(id);
+const soundKey = 'opencode-board-sound-options';
+const volumeKey = 'opencode-board-sound-volume';
+const maxSoundGain = 0.4;
+const soundPatterns = {
+  sent: [440, 587],
+  reply: [659, 880, 1047],
+  failed: [392, 294],
+  working: [523, 784, 659],
+};
+const enabledSounds = new Set((localStorage.getItem(soundKey)
+  ?? (localStorage.getItem('opencode-board-sound') === 'on' ? 'sent,reply,failed' : '')).split(',').filter(name => Object.hasOwn(soundPatterns, name)));
+let audioContext;
+let soundGain;
+const soundVolume = $('sound-volume');
+soundVolume.value = localStorage.getItem(volumeKey) ?? soundVolume.defaultValue;
+let nextSoundAt = 0;
+let nextShakeSoundAt = 0;
+
+function unlockSound() {
+  if (!enabledSounds.size) return;
+  const Audio = window.AudioContext ?? window.webkitAudioContext;
+  if (!Audio) return;
+  try {
+    if (!audioContext) {
+      audioContext = new Audio();
+      soundGain = audioContext.createGain();
+      soundGain.connect(audioContext.destination);
+    }
+    soundGain.gain.value = maxSoundGain * (soundVolume.valueAsNumber / 100);
+    return audioContext.resume().catch(() => {});
+  } catch {
+    // Audio is optional; a browser that cannot play it can still use the workbench.
+  }
+}
+
+function playSound(name, preview = false) {
+  if (!enabledSounds.has(name) || audioContext?.state !== 'running' || document.hidden) return;
+  const start = audioContext.currentTime;
+  const shake = name === 'working';
+  if (!preview && start < (shake ? nextShakeSoundAt : nextSoundAt)) return;
+  if (shake) nextShakeSoundAt = start + 1;
+  else nextSoundAt = start + 0.25;
+  const duration = shake ? 0.085 : 0.06;
+  soundPatterns[name].forEach((frequency, index) => {
+    const time = start + index * (duration + 0.003);
+    const tone = audioContext.createOscillator();
+    const envelope = audioContext.createGain();
+    tone.type = 'square';
+    tone.frequency.value = frequency;
+    envelope.gain.setValueAtTime(0, time);
+    envelope.gain.linearRampToValueAtTime(shake ? 0.8 : 1, time + 0.004);
+    envelope.gain.exponentialRampToValueAtTime(0.001, time + duration - 0.003);
+    tone.connect(envelope).connect(soundGain);
+    tone.start(time);
+    tone.stop(time + duration);
+  });
+}
+
+function unlockSoundOnInteraction(event) {
+  if (event.isTrusted && audioContext?.state !== 'running') unlockSound();
+}
+document.addEventListener('click', unlockSoundOnInteraction, true);
+document.addEventListener('keydown', unlockSoundOnInteraction, true);
+function playCardShake(event) {
+  if (event.animationName === 'petal-shake' && event.target.matches('.card')) playSound('working');
+}
+document.addEventListener('animationstart', playCardShake);
+document.addEventListener('animationiteration', playCardShake);
+
 const windowsPath = path => /^[a-z]:[\\/]|^\\\\/i.test(path);
 const absoluteDirectory = path => Boolean(path && (path.startsWith('/') || windowsPath(path)));
 const chatAuthors = { user: '主人', assistant: '樱团', idle: '状态', shell: 'Shell' };
@@ -134,6 +203,38 @@ function wireChoice(picker, onOpen) {
     event.preventDefault();
     if (next < 0) (panel.querySelector('input[type=search]') ?? trigger).focus();
     else items[Math.min(next, items.length - 1)]?.focus();
+  });
+}
+
+wireChoice($('sound-picker'));
+function updateSoundVolume() {
+  $('sound-volume-value').value = `${soundVolume.value}%`;
+  soundVolume.setAttribute('aria-valuetext', `${soundVolume.value}%`);
+  if (soundGain) soundGain.gain.value = maxSoundGain * (soundVolume.valueAsNumber / 100);
+}
+updateSoundVolume();
+soundVolume.addEventListener('input', () => {
+  updateSoundVolume();
+  localStorage.setItem(volumeKey, soundVolume.value);
+});
+soundVolume.addEventListener('change', async () => {
+  const sample = enabledSounds.values().next().value;
+  if (!sample || soundVolume.valueAsNumber === 0) return;
+  await unlockSound();
+  playSound(sample, true);
+});
+for (const option of $('sound-options').querySelectorAll('[data-sound]')) {
+  const name = option.dataset.sound;
+  option.setAttribute('aria-pressed', enabledSounds.has(name));
+  option.addEventListener('click', async () => {
+    if (enabledSounds.has(name)) enabledSounds.delete(name);
+    else enabledSounds.add(name);
+    option.setAttribute('aria-pressed', enabledSounds.has(name));
+    localStorage.setItem(soundKey, [...enabledSounds].join(','));
+    if (enabledSounds.has(name)) {
+      await unlockSound();
+      playSound(name, true);
+    }
   });
 }
 
@@ -410,6 +511,7 @@ function renderBoard() {
   pin.hidden = !current && !pinned;
   pin.setAttribute('aria-pressed', pinned);
   pin.title = pinned ? '取消置顶' : '置顶会话';
+  $('rename-session').hidden = !agent?.canReply;
   renderChatPresence(current, children.get(selected) ?? []);
   if (agent) {
     $('detail-title').textContent = agent.title;
@@ -856,6 +958,53 @@ let createMode = 'session';
 const scheduleZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const switchingModels = new Set();
 const recentModelChanges = new Map();
+const recentTitles = new Map();
+const renameDialog = $('rename-dialog');
+const renameTitle = $('rename-title');
+const renameSave = $('rename-save');
+let renamingSession;
+
+$('rename-session').addEventListener('click', () => {
+  if (!selectedAgent?.canReply) return;
+  renamingSession = selectedAgent.id;
+  renameTitle.value = selectedAgent.title;
+  setFeedback($('rename-feedback'), '');
+  renameDialog.showModal();
+  renameTitle.select();
+});
+$('rename-cancel').addEventListener('click', () => renameDialog.close());
+renameDialog.addEventListener('cancel', event => {
+  if (renameSave.disabled) event.preventDefault();
+});
+$('rename-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (renameSave.disabled) return;
+  const title = renameTitle.value.trim();
+  if (!title || [...title].length > 200) {
+    setFeedback($('rename-feedback'), '请输入 1–200 个字符的标题。', true);
+    return;
+  }
+  const id = renamingSession;
+  renameSave.disabled = renameTitle.disabled = $('rename-cancel').disabled = true;
+  setFeedback($('rename-feedback'), '正在保存…');
+  try {
+    await api(`/api/session/${encodeURIComponent(id)}/title`, { title });
+    recentTitles.set(id, { title, expires:Date.now() + 15000 });
+    const agent = snapshot?.agents.find(agent => agent.id === id);
+    if (agent) agent.title = title;
+    if (selectedAgent?.id === id) selectedAgent.title = title;
+    if (pinnedSessions.has(id)) {
+      pinnedSessions.set(id, title);
+      localStorage.setItem(pinnedSessionsKey, JSON.stringify([...pinnedSessions]));
+    }
+    renameDialog.close();
+    renderBoard();
+  } catch (error) {
+    setFeedback($('rename-feedback'), error.message, true);
+  } finally {
+    renameSave.disabled = renameTitle.disabled = $('rename-cancel').disabled = false;
+  }
+});
 let sessionModels = [];
 let sessionModelDraft = null;
 let sessionModelsRequest = 0;
@@ -2515,6 +2664,7 @@ function selectSession(id) {
   localStorage.setItem('opencode-board-session', id);
   detailCache = null;
   chatHistory = { ids:[], messages:[], cursor:null, loading:false, error:false, paged:false };
+  followLatest = true;
   context = null;
   contextRequestedAt = -Infinity;
   ++contextRequest;
@@ -2579,7 +2729,9 @@ function mergeLatestMessages(page) {
 }
 
 function loadHistoryAtTop() {
-  if (!discussionMode && $('history').scrollTop <= 24 && !chatHistory?.error) loadOlderHistory();
+  const history = $('history');
+  if (!discussionMode && (!followLatest || history.scrollHeight <= history.clientHeight)
+      && history.scrollTop <= 24 && !chatHistory?.error) loadOlderHistory();
 }
 
 async function loadOlderHistory() {
@@ -2642,16 +2794,26 @@ function updateJumpToLatest() {
   $('jump-to-latest').hidden = distanceFromLatest(history) <= Math.min(240, history.clientHeight / 2);
 }
 
+let followLatest = true;
+function keepLatestVisible() {
+  if (followLatest && !discussionMode) $('history').scrollTop = $('history').scrollHeight;
+  updateJumpToLatest();
+}
+
 $('history').addEventListener('scroll', () => {
+  if (!discussionMode && detailKey) followLatest = distanceFromLatest($('history')) < 40;
   loadHistoryAtTop();
   updateJumpToLatest();
 }, { passive:true });
-new ResizeObserver(updateJumpToLatest).observe($('history'));
+$('history').addEventListener('load', event => {
+  if (event.target instanceof HTMLImageElement) keepLatestVisible();
+}, true);
+new ResizeObserver(keepLatestVisible).observe($('history'));
 $('jump-to-latest').addEventListener('click', () => {
   const history = $('history');
   history.focus({ preventScroll:true });
-  history.scrollTop = history.scrollHeight;
-  updateJumpToLatest();
+  followLatest = true;
+  keepLatestVisible();
 });
 
 function updateHistoryButton() {
@@ -2671,14 +2833,14 @@ function renderDetail(data) {
     interruptedQueues.delete(selected);
   }
   renderQueue(data.queued ?? []);
-  renderHistory(data.warnings);
-  const history = $('history');
-  if (history.scrollHeight <= history.clientHeight) loadHistoryAtTop();
   const pendingKey = JSON.stringify([data.permissions, data.forms]);
   if (pendingKey !== requestsKey && !requestsBusy) {
     requestsKey = pendingKey;
     $('requests').replaceChildren(...(data.permissions ?? []).map(permissionCard), ...(data.forms ?? []).map(formCard));
   }
+  renderHistory(data.warnings);
+  const history = $('history');
+  if (history.scrollHeight <= history.clientHeight) loadHistoryAtTop();
 }
 
 function memoryBookmark(label, text) {
@@ -2703,7 +2865,7 @@ function renderHistory(warnings, prepending = false) {
   const history = $('history');
   const position = discussionMode ? null : {
     ...historyPosition(history),
-    follow:!prepending && (!detailKey || distanceFromLatest(history) < 40),
+    follow:!prepending && followLatest,
   };
   history.querySelector('.detail-error')?.remove();
   if (key !== detailKey) {
@@ -3868,6 +4030,7 @@ $('compose').addEventListener('submit', async event => {
   setFeedback($('send-status'), shell ? '正在提交命令…' : '正在发送…');
   try {
     await api(`/api/session/${encodeURIComponent(id)}/${shell ? 'shell' : 'message'}`, shell ? { id:messageId, command:text } : { id:messageId, text, memories, skills, images:images.map(({ name, uri }) => ({ name, uri })) });
+    if (selected === id) playSound('sent');
     if (!shell) interruptedQueues.delete(id);
     if (buffer.get(id) === state) buffer.delete(id);
     if (!shell && draftSkills.get(id) === attachments) draftSkills.delete(id);
@@ -3888,7 +4051,10 @@ $('compose').addEventListener('submit', async event => {
       refreshDetail();
     }
   } catch (error) {
-    if (selected === id && shellMode === shell) setFeedback($('send-status'), shell ? `${error.message}\n请先查看会话记录，确认命令是否已执行。` : error.message, true);
+    if (selected === id && shellMode === shell) {
+      playSound('failed');
+      setFeedback($('send-status'), shell ? `${error.message}\n请先查看会话记录，确认命令是否已执行。` : error.message, true);
+    }
   } finally {
     if (buffer.has(id)) buffer.get(id).sending = false;
     if (selected === id && shellMode === shell) send.disabled = false;
@@ -3900,6 +4066,11 @@ async function refresh() {
     const state = await api('/api/status');
     renderResources(state.resources);
     snapshot = state.snapshot;
+    for (const [id, change] of recentTitles) {
+      const agent = snapshot?.agents.find(agent => agent.id === id);
+      if (agent?.title === change.title || Date.now() >= change.expires) recentTitles.delete(id);
+      else if (agent) agent.title = change.title;
+    }
     collaborationSummaries = new Map((state.collaboration ?? []).map(task => [task.id, task]));
     inboxUpdates = state.inboxUpdates ?? [];
     inboxWarning = state.inboxWarning ?? '';
@@ -4103,6 +4274,7 @@ const openedAt = Date.now();
 const seenReplies = new Set();
 
 function showReplyNotice(reply) {
+  playSound('reply');
   const notice = node('div', '', 'reply-notice');
   const agent = snapshot?.agents.find(agent => agent.id === reply.sessionId);
   const jump = button('', () => {

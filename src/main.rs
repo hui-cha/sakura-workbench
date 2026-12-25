@@ -192,6 +192,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/session/{id}", get(detail))
         .route("/api/session/{id}/file", get(workspace_files::open))
         .route("/api/session/{id}/model", post(switch_model))
+        .route("/api/session/{id}/title", post(rename_session))
         .route(
             "/api/session/{id}/side-question",
             post(side_question).layer(DefaultBodyLimit::max(128 * 1024)),
@@ -462,6 +463,33 @@ async fn session_skills(
         .await
         .map(Json)
         .map_err(|message| error(StatusCode::BAD_GATEWAY, message))
+}
+
+#[derive(Deserialize)]
+struct SessionTitle {
+    title: String,
+}
+
+async fn rename_session(
+    State(state): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<SessionTitle>,
+) -> Result<StatusCode, ApiError> {
+    validate_id(&id, "ses")?;
+    let title = body.title.trim();
+    if title.is_empty() || title.chars().count() > 200 || title.chars().any(char::is_control) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "请输入 1–200 个字符的单行标题",
+        ));
+    }
+    state
+        .client
+        .patch(&format!("/api/session/{id}"), json!({"title":title}))
+        .await
+        .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
+    state.changed.notify_one();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn switch_model(
