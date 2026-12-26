@@ -38,8 +38,8 @@ pub(crate) struct LoopView {
     goal: String,
     status: &'static str,
     note: String,
-    round: u32,
-    max_rounds: u32,
+    round: u64,
+    max_rounds: Option<u64>,
     history: Vec<Decision>,
 }
 
@@ -47,7 +47,7 @@ struct Settings {
     goal: String,
     completion: String,
     interval: Duration,
-    deadline: Instant,
+    deadline: Option<Instant>,
 }
 
 #[derive(Deserialize)]
@@ -59,8 +59,8 @@ pub(crate) struct Start {
     goal: String,
     completion: String,
     interval_seconds: u64,
-    max_rounds: u32,
-    max_minutes: u64,
+    max_rounds: Option<u64>,
+    max_minutes: Option<u64>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -97,8 +97,12 @@ pub(crate) async fn start(
         || input.completion.trim().is_empty()
         || input.completion.len() > 2000
         || !(5..=3600).contains(&input.interval_seconds)
-        || !(1..=20).contains(&input.max_rounds)
-        || !(1..=120).contains(&input.max_minutes)
+        || input
+            .max_rounds
+            .is_some_and(|rounds| !(1..=20).contains(&rounds))
+        || input
+            .max_minutes
+            .is_some_and(|minutes| !(1..=120).contains(&minutes))
     {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -131,7 +135,9 @@ pub(crate) async fn start(
         goal: input.goal,
         completion: input.completion,
         interval: Duration::from_secs(input.interval_seconds),
-        deadline: Instant::now() + Duration::from_secs(input.max_minutes * 60),
+        deadline: input
+            .max_minutes
+            .map(|minutes| Instant::now() + Duration::from_secs(minutes * 60)),
     });
     let (stop, receiver) = watch::channel(false);
     loops.insert(
@@ -199,8 +205,14 @@ pub(crate) async fn resume(
     let mut loops = state.loops.0.lock().await;
     let entry = loops.get_mut(&id).ok_or_else(not_found)?;
     if entry.view.status != "needs_input"
-        || entry.view.round >= entry.view.max_rounds
-        || Instant::now() >= entry.settings.deadline
+        || entry
+            .view
+            .max_rounds
+            .is_some_and(|max| entry.view.round >= max)
+        || entry
+            .settings
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
     {
         return Err(error(
             StatusCode::CONFLICT,
@@ -249,7 +261,14 @@ async fn run(
                 entry.view.status = "stopped";
                 return;
             }
-            if Instant::now() >= settings.deadline || entry.view.round == entry.view.max_rounds {
+            if settings
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+                || entry
+                    .view
+                    .max_rounds
+                    .is_some_and(|max| entry.view.round >= max)
+            {
                 entry.view.status = "limit";
                 entry.view.note = "已达到时间或轮数上限。".into();
                 return;
@@ -283,9 +302,9 @@ async fn run(
         state.changed.notify_one();
         let observed = if let Err(message) = submitted {
             Err(message)
-        } else {
+        } else if let Some(deadline) = settings.deadline {
             match timeout(
-                settings.deadline.saturating_duration_since(Instant::now()),
+                deadline.saturating_duration_since(Instant::now()),
                 observe(&state, &id, &message_id, &mut stop),
             )
             .await
@@ -293,9 +312,13 @@ async fn run(
                 Ok(result) => result,
                 Err(_) => Ok(None),
             }
+        } else {
+            observe(&state, &id, &message_id, &mut stop).await
         };
         let stopped = *stop.borrow();
-        let expired = Instant::now() >= settings.deadline;
+        let expired = settings
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline);
         if stopped || expired {
             // If submission is still queued, remove that input before interrupting the active execution.
             let recalled = state.client.recall(&id, &message_id).await;
@@ -333,7 +356,7 @@ async fn run(
                     view.status = "done";
                     return;
                 }
-                _ if round == view.max_rounds => {
+                _ if view.max_rounds.is_some_and(|max| round >= max) => {
                     view.status = "limit";
                     view.note = "已达到最多轮数。".into();
                     return;
@@ -350,9 +373,14 @@ async fn run(
                 }
             }
         }
+        let wait = settings.deadline.map_or(settings.interval, |deadline| {
+            settings
+                .interval
+                .min(deadline.saturating_duration_since(Instant::now()))
+        });
         tokio::select! {
             _ = stop.changed() => {},
-            _ = tokio::time::sleep(settings.interval.min(settings.deadline.saturating_duration_since(Instant::now()))) => {},
+            _ = tokio::time::sleep(wait) => {},
         }
     }
 }

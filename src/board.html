@@ -199,6 +199,9 @@
   #detail-heading { overflow-wrap:anywhere; }
   .detail-title-row { display:flex; align-items:center; gap:8px; }
   .detail-title-row h2 { min-width:0; }
+  #rename-session { display:inline-grid; flex:none; place-items:center; width:28px; height:28px; padding:0; border-color:transparent; background:transparent; color:var(--dim); }
+  #rename-session[hidden] { display:none; }
+  #rename-session:is(:hover,:focus-visible) { border-color:var(--line); background:#33264d; color:var(--lavender); }
   #detail-heading p { color:var(--dim); margin:4px 0 10px; }
   #chat-presence { display:flex; align-items:center; gap:7px; width:fit-content; max-width:100%; margin-top:5px; padding:2px 8px; border:1px solid #476b68; border-radius:5px; background:#203333; color:var(--accent); font-size:.82rem; }
   #chat-presence[hidden] { display:none; }
@@ -750,7 +753,7 @@
       <div id="detail-heading">
         <div class="detail-title-row">
           <h2 id="detail-title" tabindex="-1">会话详情</h2>
-          <button id="rename-session" class="session-action" type="button" aria-haspopup="dialog" hidden>改名</button>
+          <button id="rename-session" type="button" aria-haspopup="dialog" aria-label="修改会话标题" title="修改会话标题" hidden><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M11 1h2v1h1v1h1v2h-1v1h-1V5h-1V4h-1V3h-1V2h1zM9 4h1v1h1v1h1v1h-1v1h-1v1H9v1H8v1H7v1H6v1H4v1H2v-2h1v-2h1V9h1V8h1V7h1V6h1V5h1z"/></svg></button>
           <button id="pin-session" class="pin-icon-button" type="button" aria-label="置顶会话" aria-pressed="false" title="置顶会话" hidden><svg class="pixel-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#pixel-pin"/></svg></button>
         </div>
         <div id="chat-presence" role="status" hidden>
@@ -918,8 +921,8 @@
       <label for="loop-completion">完成条件</label><textarea id="loop-completion" rows="2" maxlength="2000" placeholder="例如：每个缺漏都有数据或明确说明"></textarea>
       <div class="loop-limits">
         <label>轮间隔（秒）<input id="loop-interval" type="number" min="5" max="3600" value="10" required></label>
-        <label>最多轮数<input id="loop-rounds" type="number" min="1" max="20" value="5" required></label>
-        <label>最长（分钟）<input id="loop-minutes" type="number" min="1" max="120" value="15" required></label>
+        <label>最多轮数<input id="loop-rounds" type="number" min="1" max="20" placeholder="留空不限轮数"></label>
+        <label>最长（分钟）<input id="loop-minutes" type="number" min="1" max="120" placeholder="留空不限时"></label>
       </div>
     </div>
     <p id="create-feedback" class="feedback" role="status"></p>

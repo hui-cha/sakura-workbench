@@ -1360,7 +1360,7 @@ $('make-session').addEventListener('click', async () => {
     if (!config.goal || !config.completion) { pickerFeedback('请填写总目标和完成条件。'); return; }
     for (const [field, key] of [['loop-interval', 'intervalSeconds'], ['loop-rounds', 'maxRounds'], ['loop-minutes', 'maxMinutes']]) {
       if (!$(field).reportValidity()) return;
-      config[key] = $(field).valueAsNumber;
+      if ($(field).value !== '') config[key] = $(field).valueAsNumber;
     }
   }
   if (mode === 'schedule') {
@@ -2592,7 +2592,8 @@ function renderSchedule(entry) {
 
 function renderLoop(entry) {
   const card = node('section', '', 'loop-run');
-  card.append(node('strong', entry.goal), node('small', `${loopLabels[entry.status]} · 第 ${entry.round} / ${entry.maxRounds} 轮`));
+  const rounds = entry.maxRounds == null ? `第 ${entry.round} 轮 · 不限轮数` : `第 ${entry.round} / ${entry.maxRounds} 轮`;
+  card.append(node('strong', entry.goal), node('small', `${loopLabels[entry.status]} · ${rounds}`));
   if (entry.note) card.append(node('p', entry.note));
   if (entry.history.length) {
     const history = node('ol');

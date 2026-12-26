@@ -26,12 +26,13 @@ impl<'a> ammonia::UrlRelativeEvaluate<'a> for Links<'a> {
 fn link(session: &str, directory: &str, destination: &str) -> Option<String> {
     let (path, fragment) = destination.split_once('#').unwrap_or((destination, ""));
     let path = percent_decode_str(path).decode_utf8().ok()?;
+    #[cfg(windows)]
     let path = path.replace('\\', "/");
     if !relative_path(&path) {
         return None;
     }
     let path = if directory.is_empty() {
-        path
+        path.to_string()
     } else {
         format!("{directory}/{path}")
     };
@@ -46,19 +47,22 @@ fn link(session: &str, directory: &str, destination: &str) -> Option<String> {
 }
 
 pub(crate) fn file_link(session: &str, path: &str) -> Option<String> {
+    #[cfg(windows)]
     let path = path.replace('\\', "/");
-    relative_path(&path).then(|| {
+    #[cfg(windows)]
+    let path = path.as_str();
+    relative_path(path).then(|| {
         format!(
             "/api/session/{session}/file?path={}",
-            opencode::encode(&path)
+            opencode::encode(path)
         )
     })
 }
 
 fn relative_path(path: &str) -> bool {
     !path.is_empty()
-        && !path.starts_with(['/', '\\'])
-        && !path.contains([':', '\\'])
+        && !path.starts_with('/')
+        && (!cfg!(windows) || !path.contains([':', '\\']))
         && !path.chars().any(char::is_control)
         && path
             .split('/')
@@ -204,4 +208,14 @@ fn file_error(cause: io::Error) -> ApiError {
         io::ErrorKind::NotFound => error(StatusCode::NOT_FOUND, "找不到工作区文件"),
         _ => error(StatusCode::BAD_REQUEST, "无法读取工作区文件"),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn file_link_respects_native_path_separators() {
+    let href = file_link("ses_example", r"docs\sample.png").unwrap();
+    #[cfg(windows)]
+    assert!(href.ends_with("docs%2Fsample.png"));
+    #[cfg(not(windows))]
+    assert!(href.ends_with("docs%5Csample.png"));
 }
